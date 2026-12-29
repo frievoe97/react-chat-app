@@ -1,18 +1,10 @@
-# Base image
-FROM python:3.11-slim
-
-# Set the working directory
+FROM python:3.12-slim
 WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y gcc libpq-dev
-
-# Copy the requirements file and install dependencies
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy the FastAPI application code
 COPY . .
-
-# Command to run the FastAPI app
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
+EXPOSE 8000
+CMD ["sh","-c","alembic upgrade head && exec uvicorn main:app --host 0.0.0.0 --port 8000 --workers 1 --ws-max-size 8192"]
