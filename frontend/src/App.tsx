@@ -1,6 +1,6 @@
 import {useState,useEffect,useRef,FormEvent} from "react";
 import {useQuery,useQueryClient,useInfiniteQuery} from "@tanstack/react-query";
-import {ArrowDown,ArrowLeft,Check,CheckCheck,ChevronDown,Copy,Download,Ellipsis,File,KeyRound,Lock,LogOut,MessageCircle,MessageSquarePlus,Moon,Paperclip,Plus,Search,Send,Settings,Shield,Smile,Sun,Trash2,Users,X} from "lucide-react";
+import {ArrowDown,ArrowLeft,Check,CheckCheck,Copy,Download,Ellipsis,File,Lock,LogOut,Menu,Moon,Paperclip,Plus,Search,Shield,Smile,Sun,Trash2,Users,X} from "lucide-react";
 import {api,ApiError,errorText} from "./api";
 import {createKeys,unlockKey,PrivateKey,trustedKey,encryptPayload,decryptPayload,encryptFile,decryptFile,base64,sha256,fingerprint} from "./crypto";
 import {useRealtime,Event} from "./realtime";
@@ -23,7 +23,17 @@ function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:
 function Auth({onSuccess}:{onSuccess:(me:Me)=>void}){
   const [register,setRegister]=useState(false),[username,setUsername]=useState(""),[name,setName]=useState(""),[password,setPassword]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   async function submit(e:FormEvent){e.preventDefault();setError("");setBusy(true);try{const me=await api<Me>(register?"/auth/register":"/auth/login","POST",register?{username,display_name:name,password}:{username,password});onSuccess(me)}catch(e){setError(errorText(e))}finally{setBusy(false)}}
-  return <div className="auth-page"><div className="auth-brand"><div className="logo-mark"><MessageCircle size={28}/></div><b>Messages</b></div><main className="auth-panel"><div className="logo-mark large"><MessageCircle size={34}/></div><h1>{register?"Create an account":"Welcome back"}</h1><p className="muted">{register?"Your private conversations start here.":"Sign in to your private messenger."}</p><form onSubmit={submit} className="form"><label>Username<input autoComplete="username" required value={username} maxLength={32} onChange={e=>setUsername(e.target.value)}/></label>{register&&<label>Display name<input autoComplete="name" required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>}<label>Password<input type="password" autoComplete={register?"new-password":"current-password"} required minLength={register?10:1} maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Please wait…":register?"Create account":"Sign in"}</button></form><button className="text-button" onClick={()=>{setRegister(!register);setError("")}}>{register?"Already registered? Sign in":"New here? Create an account"}</button></main><footer><Shield size={14}/> Self-hosted · OpenPGP encryption</footer></div>
+  return <div className="auth-page"><main className="auth-panel">
+    <h1>{register?"Register":"Login"}</h1>
+    <form onSubmit={submit} className="form">
+      <label>Username<input autoComplete="username" required value={username} maxLength={32} onChange={e=>setUsername(e.target.value)}/></label>
+      {register&&<label>Full Name<input autoComplete="name" required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>}
+      <label>Password<input type="password" autoComplete={register?"new-password":"current-password"} required minLength={register?10:1} maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>
+      {error&&<p role="alert" className="error">{error}</p>}
+      <button className="primary" disabled={busy}>{busy?"Please wait…":register?"Register":"Login"}</button>
+    </form>
+    <button className="text-button auth-toggle" onClick={()=>{setRegister(!register);setError("")}}>{register?"Already have an account? Login":"Need an account? Register"}</button>
+  </main></div>
 }
 function KeyGate({me,onUnlocked,onMe,onLogout}:{me:Me;onUnlocked:(key:PrivateKey)=>void;onMe:(me:Me)=>void;onLogout:()=>void}){
   const [pass,setPass]=useState(""),[confirm,setConfirm]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -41,7 +51,7 @@ function KeyGate({me,onUnlocked,onMe,onLogout}:{me:Me;onUnlocked:(key:PrivateKey
       }
     }catch(error){setError(errorText(error))}finally{setBusy(false)}
   }
-  return <div className="auth-page"><div className="auth-brand"><div className="logo-mark"><MessageCircle size={26}/></div><b>Messages</b></div><main className="auth-panel"><div className="logo-mark large"><KeyRound size={32}/></div><h1>{first?"Set up encryption":"Unlock your messages"}</h1><p className="muted">{first?"Choose a separate encryption passphrase. It protects your private key and is never sent to the server. Keep it safe: we cannot recover it for you.":"Your private key is encrypted. Unlock it locally to read or send messages."}</p><form className="form" onSubmit={submit}><label>Encryption passphrase<input type="password" autoComplete={first?"new-password":"current-password"} required value={pass} onChange={e=>setPass(e.target.value)}/></label>{first&&<label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirm} required onChange={e=>setConfirm(e.target.value)}/></label>}{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Working locally…":first?"Create encryption keys":"Unlock messages"}</button></form><button className="text-button" onClick={onLogout}>Sign out</button></main></div>
+  return <div className="auth-page"><main className="auth-panel key-panel"><h1>{first?"Set up encryption":"Unlock your messages"}</h1><p className="muted">{first?"Choose a separate encryption passphrase. It protects your private key and is never sent to the server. Keep it safe: we cannot recover it for you.":"Your private key is encrypted. Unlock it locally to read or send messages."}</p><form className="form" onSubmit={submit}><label>Encryption passphrase<input type="password" autoComplete={first?"new-password":"current-password"} required value={pass} onChange={e=>setPass(e.target.value)}/></label>{first&&<label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirm} required onChange={e=>setConfirm(e.target.value)}/></label>}{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Working locally…":first?"Create encryption keys":"Unlock messages"}</button></form><button className="text-button" onClick={onLogout}>Sign out</button></main></div>
 }
 function useDecoded(message:Message|null,key:PrivateKey,uid:number){
   const [decoded,setDecoded]=useState<{payload:Payload|null;error:string;loading:boolean}>({payload:null,error:"",loading:!!message});
@@ -66,19 +76,37 @@ function PersonSearch({excluded,onChoose}:{excluded:number[];onChoose:(u:User)=>
   const users=query.data?.filter(u=>!excluded.includes(u.id))||[];
   return <div><div className="search"><Search size={17}/><input aria-label="Search users" placeholder="Username or name" value={q} onChange={e=>setQ(e.target.value)}/></div>{query.isFetching&&<p className="muted small">Searching…</p>}{query.isError&&<p className="error">{errorText(query.error)}</p>}{q.length>=2&&!query.isFetching&&users.length===0&&<p className="muted small">No matching users.</p>}<div className="person-results">{users.map(u=><button type="button" key={u.id} disabled={!u.public_key} className="person" onClick={()=>{onChoose(u);setQ("")}}><Avatar id={u.id} name={u.display_name}/><span><b>{u.display_name}</b><small>@{u.username}{!u.public_key?" · Encryption not set up":""}</small></span><Plus size={17}/></button>)}</div></div>
 }
-function NewChat({onClose,onCreated}:{onClose:()=>void;onCreated:(id:number)=>void}){
-  const [kind,setKind]=useState<"direct"|"group">("direct"),[selected,setSelected]=useState<User[]>([]),[name,setName]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+function NewChat({kind,onClose,onCreated}:{kind:"direct"|"group";onClose:()=>void;onCreated:(id:number)=>void}){
+  const [selected,setSelected]=useState<User[]>([]),[name,setName]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
   async function create(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{const result=await api<ChatDetail>("/chats","POST",{kind,name:kind==="group"?name:null,member_ids:selected.map(u=>u.id)});onCreated(result.id)}catch(e){setError(errorText(e))}finally{setBusy(false)}}
-  return <Modal title="New conversation" onClose={onClose}><div className="segmented"><button className={kind==="direct"?"selected":""} onClick={()=>{setKind("direct");setSelected([])}}><MessageCircle size={16}/> Direct</button><button className={kind==="group"?"selected":""} onClick={()=>{setKind("group");setSelected([])}}><Users size={16}/> Group</button></div><form className="form" onSubmit={create}>{kind==="group"&&<label>Group name<input value={name} maxLength={100} required onChange={e=>setName(e.target.value)}/></label>}<label>{kind==="direct"?"Find a person":"Add members"}</label><PersonSearch excluded={selected.map(u=>u.id)} onChoose={u=>setSelected(s=>kind==="direct"?[u]:[...s,u])}/><div className="chips">{selected.map(u=><button type="button" className="chip" key={u.id} onClick={()=>setSelected(s=>s.filter(x=>x.id!==u.id))}>{u.display_name}<X size={13}/></button>)}</div>{error&&<p className="error">{error}</p>}<button className="primary" disabled={busy||(kind==="direct"&&selected.length!==1)||(kind==="group"&&!name.trim())}>{busy?"Creating…":kind==="group"?"Create group":"Start chat"}</button></form></Modal>
+  return <Modal title={kind==="group"?"Create New Group":"Start New Chat"} onClose={onClose}>
+    <form className="form" onSubmit={create}>
+      {kind==="group"&&<label>Group name<input value={name} maxLength={100} required placeholder="Enter Group Name" onChange={e=>setName(e.target.value)}/></label>}
+      <label>{kind==="direct"?"Find a person":"Add members"}</label>
+      <PersonSearch excluded={selected.map(u=>u.id)} onChoose={u=>setSelected(s=>kind==="direct"?[u]:[...s,u])}/>
+      <div className="chips">{selected.map(u=><button type="button" className="chip" key={u.id} onClick={()=>setSelected(s=>s.filter(x=>x.id!==u.id))}>{u.display_name}<X size={13}/></button>)}</div>
+      {error&&<p role="alert" className="error">{error}</p>}
+      <div className="dialog-buttons"><button className={kind==="group"?"group-primary":"chat-primary"} disabled={busy||(kind==="direct"&&selected.length!==1)||(kind==="group"&&!name.trim())}>{busy?"Creating…":kind==="group"?"Create Group":"Start Chat"}</button>
+      <button type="button" className="cancel-btn" onClick={onClose}>Cancel</button></div>
+    </form></Modal>
 }
 function Identity({user}:{user:User}){
   const [value,setValue]=useState("");
   useEffect(()=>{let active=true;if(user.public_key)fingerprint(user.public_key).then(f=>{if(active)setValue(f)}).catch(()=>setValue("Invalid key"));else setValue("Not set up");return()=>{active=false}},[user.public_key]);
   return <div className="identity"><b>{user.display_name}</b><code>{value}</code><button className="text-button" onClick={()=>navigator.clipboard.writeText(value)}><Copy size={14}/> Copy fingerprint</button></div>
 }
-function ChatInfo({chat,me,onClose,onChanged,onRemoved}:{chat:ChatDetail;me:Me;onClose:()=>void;onChanged:()=>void;onRemoved:()=>void}){
+function ChatInfo({chat,me,onClose,onChanged,onRemoved,focusSection}:{chat:ChatDetail;me:Me;onClose:()=>void;onChanged:()=>void;onRemoved:()=>void;focusSection?:"add"|"leave"}){
   const [name,setName]=useState(chat.name),[error,setError]=useState(""),[busy,setBusy]=useState(false),[identity,setIdentity]=useState<Member|null>(null);
   const admin=chat.role==="owner"||chat.role==="admin";
+  const addSection=useRef<HTMLDivElement>(null),leaveButton=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{
+    if(!focusSection)return;
+    const frame=requestAnimationFrame(()=>{
+      if(focusSection==="add")addSection.current?.querySelector("input")?.focus();
+      else leaveButton.current?.focus();
+    });
+    return()=>cancelAnimationFrame(frame);
+  },[focusSection]);
   async function action(path:string,method:string,body?:unknown,exit=false){
     setBusy(true);setError("");
     try{await api("/chats/"+chat.id+path,method,body);if(exit)onRemoved();else onChanged()}catch(e){setError(errorText(e))}finally{setBusy(false)}
@@ -88,9 +116,9 @@ function ChatInfo({chat,me,onClose,onChanged,onRemoved}:{chat:ChatDetail;me:Me;o
     {chat.kind==="group"&&<p className="note"><Lock size={16}/> New members see messages from their join date. Removed members lose access immediately, but may keep downloaded copies.</p>}
     <div className="section-label">Members</div><div className="member-list">{chat.members.map(m=><div className="member-row" key={m.id}><button className="person" onClick={()=>setIdentity(identity?.id===m.id?null:m)}><Avatar id={m.id} online={m.online} name={m.display_name}/><span><b>{m.display_name}{m.id===me.id?" (you)":""}</b><small>{chat.kind==="group"?m.role:"@"+m.username}</small></span><Shield size={15}/></button>{chat.kind==="group"&&m.id!==me.id&&admin&&(chat.role==="owner"||m.role==="member")&&<div className="member-actions">{chat.role==="owner"&&<select aria-label={"Role for "+m.display_name} value={m.role} disabled={busy} onChange={e=>action("/members/"+m.id,"PATCH",{role:e.target.value})}><option value="member">Member</option><option value="admin">Admin</option></select>}{m.role!=="owner"&&<IconButton label={"Remove "+m.display_name} disabled={busy} onClick={()=>{if(window.confirm("Remove "+m.display_name+" from the group?"))action("/members/"+m.id,"DELETE")}}><X size={17}/></IconButton>}{chat.role==="owner"&&<button className="text-button small" disabled={busy} onClick={()=>{if(window.confirm("Transfer ownership to "+m.display_name+"? You will become an admin."))action("/owner","POST",{user_id:m.id})}}>Make owner</button>}</div>}</div>)}</div>
     {identity&&<Identity user={identity}/>}
-    {chat.kind==="group"&&admin&&<><div className="section-label">Add member</div><PersonSearch excluded={chat.members.map(m=>m.id)} onChoose={u=>{if(window.confirm("Add "+u.display_name+"? They will only see new messages."))action("/members","POST",{user_id:u.id})}}/></>}
+    {chat.kind==="group"&&admin&&<div className="add-section" ref={addSection}><div className="section-label">Add member</div><PersonSearch excluded={chat.members.map(m=>m.id)} onChoose={u=>{if(window.confirm("Add "+u.display_name+"? They will only see new messages."))action("/members","POST",{user_id:u.id})}}/></div>}
     {error&&<p role="alert" className="error">{error}</p>}
-    {chat.kind==="group"&&<div className="danger-zone">{chat.role==="owner"?<><p className="muted small">Transfer ownership before leaving, or delete this group for everyone.</p><button className="danger" disabled={busy} onClick={()=>{if(window.confirm("Delete this group for all members? This cannot be undone from the app."))action("","DELETE",undefined,true)}}><Trash2 size={16}/> Delete group</button></>:<button className="danger" disabled={busy} onClick={()=>{if(window.confirm("Leave this group and lose access to its message history?"))action("/members/"+me.id,"DELETE",undefined,true)}}><LogOut size={16}/> Leave group</button>}</div>}
+    {chat.kind==="group"&&<div className="danger-zone">{chat.role==="owner"?<><p className="muted small">Transfer ownership before leaving, or delete this group for everyone.</p><button className="danger" disabled={busy} onClick={()=>{if(window.confirm("Delete this group for all members? This cannot be undone from the app."))action("","DELETE",undefined,true)}}><Trash2 size={16}/> Delete group</button></>:<button className="danger" ref={leaveButton} disabled={busy} onClick={()=>{if(window.confirm("Leave this group and lose access to its message history?"))action("/members/"+me.id,"DELETE",undefined,true)}}><LogOut size={16}/> Leave group</button>}</div>}
   </Modal>
 }
 const reactions=["👍","❤️","😂","😮","😢","🎉"];
@@ -113,10 +141,10 @@ function MessageBubble({message,me,privateKey,onReply,onEdit,onDelete,onReact,ch
   }
   if(message.kind==="system")return <div className="system-msg">{message.content} <span>{time(message.created_at)}</span></div>;
   const counts=reactions.map(emoji=>({emoji,count:message.reactions.filter(r=>r.emoji===emoji).length,active:message.reactions.some(r=>r.emoji===emoji&&r.user_id===me.id)})).filter(r=>r.count);
-  return <div className={"message-row "+(mine?"mine":"")}><div className="bubble-wrap">{!mine&&<span className="sender-name">{message.sender_name}</span>}<div className={"bubble "+(mine?"own":"")}>
+  return <div className={"message-row "+(mine?"mine":"")}><div className="bubble-wrap"><div className="message-meta"><span className="sender-name">{message.sender_name}</span><div className="message-time">{message.edited_at&&"edited · "}{time(message.created_at)}{mine&&message.receipts&&(message.receipts.read===message.receipts.total&&message.receipts.total>0?<span className="read" title="Read by all recipients"><CheckCheck size={15}/></span>:message.receipts.delivered>0?<span title={message.receipts.delivered+" delivered; "+message.receipts.read+" read"}><CheckCheck size={15}/></span>:<Check size={15}/>)}</div></div><div className={"bubble "+(mine?"own":"")}>
     {message.reply_to_id&&<div className="quote"><b>{reply?.sender_name||"Reply"}</b><span>{reply?<Preview message={reply} privateKey={privateKey} uid={me.id}/>:"Earlier message"}</span></div>}
     {message.deleted_at?<i className="muted">Message deleted</i>:message.kind==="legacy"?<><span className="legacy-tag">Imported · unencrypted</span><p>{message.content}</p></>:loading?<span className="muted">Decrypting…</span>:error?<span className="decrypt-error" title={error}><Lock size={14}/> Unable to decrypt</span>:<>{payload?.text&&<p>{payload.text}</p>}{payload?.file&&<button className="attachment" disabled={downloading} onClick={download}><File size={23}/><span><b>{payload.file.name}</b><small>{Math.ceil(payload.file.size/1024)} KB · Encrypted file</small></span><Download size={18}/></button>}{downloadError&&<p className="error">{downloadError}</p>}</>}
-    <div className="message-time">{message.edited_at&&"edited · "}{time(message.created_at)}{mine&&message.receipts&&(message.receipts.read===message.receipts.total&&message.receipts.total>0?<span className="read" title="Read by all recipients"><CheckCheck size={15}/></span>:message.receipts.delivered>0?<span title={message.receipts.delivered+" delivered; "+message.receipts.read+" read"}><CheckCheck size={15}/></span>:<Check size={15}/>)}</div>
+
     </div>{counts.length>0&&<div className="reaction-counts">{counts.map(r=><button className={r.active?"active":""} key={r.emoji} onClick={()=>onReact(r.emoji,!r.active)}>{r.emoji} {r.count}</button>)}</div>}</div>
     {!message.deleted_at&&<div className="bubble-actions"><IconButton label="Message actions" onClick={()=>setMenu(!menu)}><Ellipsis size={18}/></IconButton>{menu&&<div className="message-menu"><div className="emoji-list">{reactions.map(emoji=><button key={emoji} onClick={()=>{onReact(emoji,!message.reactions.some(r=>r.user_id===me.id&&r.emoji===emoji));setMenu(false)}}>{emoji}</button>)}</div><button onClick={()=>{onReply();setMenu(false)}}>Reply</button>{mine&&payload&&message.revision===chatRevision&&<button onClick={()=>{onEdit(payload);setMenu(false)}}>Edit</button>}{mine&&<button className="danger-text" onClick={()=>{onDelete();setMenu(false)}}>Delete</button>}</div>}</div>}
   </div>
@@ -149,7 +177,7 @@ function SettingsPanel({me,theme,onTheme,onClose,onMe,onLock,onLogout}:{me:Me;th
     <div className="section-label">Encryption identity</div><Identity user={me}/><p className="muted small">Compare fingerprints with your contacts out of band. Your encryption passphrase is required on every device. Keep a safe copy; there is no recovery.</p>
     {error&&<p className="error">{error}</p>}{status&&<p className="success">{status}</p>}<div className="inline-form"><button className="secondary" onClick={onLock}><Lock size={16}/> Lock messages</button><button className="danger" onClick={onLogout}><LogOut size={16}/> Sign out</button></div><details className="danger-zone"><summary className="danger-text">Delete account</summary><p className="muted small">Transfer ownership or delete your groups first. This cannot be undone.</p><form className="form" onSubmit={deleteAccount}><label>Confirm login password<input type="password" autoComplete="current-password" value={deletePassword} required onChange={e=>setDeletePassword(e.target.value)}/></label><button className="danger" disabled={busy||!deletePassword}>Delete my account</button></form></details></Modal>
 }
-function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRefresh}:{chat:ChatDetail;me:Me;privateKey:PrivateKey;typingUsers:number[];onTyping:()=>void;onBack:()=>void;onInfo:()=>void;onRefresh:()=>void}){
+function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRefresh}:{chat:ChatDetail;me:Me;privateKey:PrivateKey;typingUsers:number[];onTyping:()=>void;onBack:()=>void;onInfo:(section?:"add"|"leave")=>void;onRefresh:()=>void}){
   const qc=useQueryClient();
   const [draft,setDraft]=useState(""),[file,setFile]=useState<File|null>(null),[reply,setReply]=useState<Message|null>(null),[edit,setEdit]=useState<{message:Message;payload:Payload}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[atBottom,setAtBottom]=useState(true),[emojiOpen,setEmojiOpen]=useState(false);
   const scrollRef=useRef<HTMLDivElement>(null),inputRef=useRef<HTMLTextAreaElement>(null),fileRef=useRef<HTMLInputElement>(null),lastReceipt=useRef(""),lastTyping=useRef(0),sendId=useRef<string|null>(null);
@@ -208,12 +236,22 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
   }
   const names=typingUsers.map(id=>chat.members.find(m=>m.id===id)?.display_name).filter(Boolean);
   return <section className="chat-pane">
-    <header className="chat-header"><div className="mobile-back"><IconButton label="Back to chats" onClick={onBack}><ArrowLeft size={22}/></IconButton></div><button className="chat-heading" onClick={onInfo}><Avatar name={chat.name} id={chat.id} group={chat.kind==="group"} online={chat.peer?.online}/><span><b>{chat.name}</b><small>{names.length?names.join(", ")+" typing…":chat.kind==="group"?chat.member_count+" members":chat.peer?.online?"Online":chat.peer?.last_seen?"Last seen "+date(chat.peer.last_seen)+" · "+time(chat.peer.last_seen):"Private conversation"}</small></span><ChevronDown size={16}/></button><span className="secure-label"><Lock size={14}/> Encrypted</span><IconButton label="Chat details" onClick={onInfo}><Ellipsis size={22}/></IconButton></header>
+    <header className="chat-header">
+      <div className="mobile-back"><IconButton label="Back to chats" onClick={onBack}><ArrowLeft size={22}/></IconButton></div>
+      <button className="chat-heading" onClick={()=>onInfo()}>
+        <span><b>{chat.name}</b><small title={chat.kind==="group"?chat.members.map(m=>m.display_name).join(", "):undefined}>{names.length?names.join(", ")+" typing…":chat.kind==="group"?chat.members.map(m=>m.display_name).join(", "):chat.peer?.online?"Online":chat.peer?.last_seen?"Last seen "+date(chat.peer.last_seen)+" · "+time(chat.peer.last_seen):"Private conversation"}</small></span>
+      </button>
+      <div className="chat-header-actions">
+        {chat.kind==="group"&&chat.role!=="owner"&&<button className="leave-group" onClick={()=>onInfo("leave")}>Leave Group</button>}
+        {chat.kind==="group"&&(chat.role==="owner"||chat.role==="admin")&&<button className="add-member" onClick={()=>onInfo("add")}>Add Member</button>}
+        <IconButton label="Chat details" onClick={()=>onInfo()}><Ellipsis size={22}/></IconButton>
+      </div>
+    </header>
     <div className="message-scroll" ref={scrollRef} onScroll={e=>{const el=e.currentTarget;setAtBottom(el.scrollHeight-el.scrollTop-el.clientHeight<60)}}>
       <div className="message-inner">
         <div className="history-top">{history.hasNextPage&&<button className="text-button" onClick={older} disabled={history.isFetchingNextPage}>{history.isFetchingNextPage?"Loading…":"Load older messages"}</button>}<span className="note encryption-note"><Lock size={14}/> Messages are encrypted on your device. Verify contact fingerprints for identity assurance.</span>{chat.kind==="group"&&<span className="muted small">Your visible history starts when you joined.</span>}</div>
         {history.isLoading&&<p className="muted center">Loading messages…</p>}{history.isError&&<p className="error center">{errorText(history.error)} <button className="text-button" onClick={()=>history.refetch()}>Retry</button></p>}
-        {!history.isLoading&&!messages.length&&<div className="empty-chat"><MessageCircle size={36}/><h3>Start the conversation</h3><p className="muted">Send your first message.</p></div>}
+        {!history.isLoading&&!messages.length&&<p className="muted empty-chat">No messages yet</p>}
         {messages.map((m,i)=><div key={m.id}>{(i===0||date(messages[i-1].created_at)!==date(m.created_at))&&<div className="date-divider"><span>{date(m.created_at)}</span></div>}<MessageBubble message={m} me={me} privateKey={privateKey} reply={messages.find(x=>x.id===m.reply_to_id)} chatRevision={chat.revision} onReply={()=>{setReply(m);setEdit(null);inputRef.current?.focus()}} onEdit={p=>{setEdit({message:m,payload:p});setReply(null);setFile(null);setDraft(p.text);inputRef.current?.focus()}} onDelete={()=>{if(window.confirm("Delete this message for everyone?"))messageAction(String(m.id),"DELETE")}} onReact={(emoji,active)=>messageAction(m.id+"/reaction","PUT",{emoji,active})}/></div>)}
         {names.length>0&&<div className="typing-indicator"><i/><i/><i/><span>{names.join(", ")} typing</span></div>}
       </div>
@@ -227,15 +265,15 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
         <input ref={fileRef} type="file" hidden onChange={e=>{const f=e.target.files?.[0];if(f){if(f.size>8*1024*1024)setError("Files must be 8 MB or smaller.");else{setFile(f);sendId.current=null}}e.target.value=""}}/>
         <IconButton label="Attach file" disabled={!!edit||busy} onClick={()=>fileRef.current?.click()}><Paperclip size={21}/></IconButton>
         <div className="emoji-container"><IconButton label="Insert emoji" onClick={()=>setEmojiOpen(!emojiOpen)}><Smile size={21}/></IconButton>{emojiOpen&&<div className="emoji-picker">{["😀","😂","❤️","👍","🎉","👋","🤔","🙌","😢","😎","🔥","🙏"].map(e=><button type="button" key={e} onClick={()=>{changeDraft(draft+e);setEmojiOpen(false);inputRef.current?.focus()}}>{e}</button>)}</div>}</div>
-        <textarea ref={inputRef} aria-label="Message" value={draft} maxLength={20000} rows={1} placeholder="Write a message…" disabled={busy} onChange={e=>changeDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
-        <button className="send-btn" aria-label={edit?"Save edit":"Send message"} disabled={busy||(!draft.trim()&&!file&&!edit?.payload.file)}>{busy?<span className="spinner"/>:edit?<Check size={21}/>:<Send size={20}/>}</button>
+        <textarea ref={inputRef} aria-label="Message" value={draft} maxLength={20000} rows={1} placeholder="Type your message..." disabled={busy} onChange={e=>changeDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
+        <button className="send-btn" aria-label={edit?"Save edit":"Send message"} disabled={busy||(!draft.trim()&&!file&&!edit?.payload.file)}>{busy?<span className="spinner"/>:edit?<><Check size={16}/> Save</>:"Send"}</button>
       </form><div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
     </div>
   </section>
 }
 function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;privateKey:PrivateKey;theme:string;onTheme:(value:string)=>void;onMe:(me:Me)=>void;onLock:()=>void;onLogout:()=>void}){
   const qc=useQueryClient();
-  const [selected,setSelected]=useState<number|null>(null),[search,setSearch]=useState(""),[filter,setFilter]=useState("all"),[modal,setModal]=useState<"new"|"settings"|"info"|null>(null),[typing,setTyping]=useState<Record<number,Record<number,number>>>({}),[now,setNow]=useState(Date.now()),[showMobile,setShowMobile]=useState(false);
+  const [selected,setSelected]=useState<number|null>(null),[search,setSearch]=useState(""),[filter,setFilter]=useState("all"),[modal,setModal]=useState<"direct"|"group"|"settings"|"info"|"add"|"leave"|null>(null),[showMenu,setShowMenu]=useState(false),[typing,setTyping]=useState<Record<number,Record<number,number>>>({}),[now,setNow]=useState(Date.now()),[showMobile,setShowMobile]=useState(false);
   const chats=useQuery({queryKey:["chats"],queryFn:()=>api<Chat[]>("/chats"),refetchInterval:30000});
   const detail=useQuery({queryKey:["chat",selected],queryFn:()=>api<ChatDetail>("/chats/"+selected),enabled:selected!==null,refetchInterval:30000});
   const refresh=(id:number|null=selected)=>{qc.invalidateQueries({queryKey:["chats"]});if(id!==null){qc.invalidateQueries({queryKey:["chat",id]});qc.invalidateQueries({queryKey:["messages",id]})}};
@@ -255,24 +293,57 @@ function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;pri
   const filterChats=(chats.data||[]).filter(c=>c.name.toLowerCase().includes(search.toLowerCase())&&(filter==="all"||filter==="unread"&&c.unread>0||filter==="groups"&&c.kind==="group"));
   function select(id:number){setSelected(id);setShowMobile(true);setModal(null)}
   const typingUsers=Object.entries(typing[selected||0]||{}).filter(([,until])=>until>now).map(([id])=>Number(id));
-  return <div className={"app-shell "+(showMobile?"mobile-chat-open":"")}><aside className="rail"><div className="logo-mark"><MessageCircle size={23}/></div><div className="rail-main"><button className="rail-btn active" title="Chats" aria-label="Chats" onClick={()=>setShowMobile(false)}><MessageCircle size={22}/></button><button className="rail-btn" title="New chat" aria-label="New chat" onClick={()=>setModal("new")}><MessageSquarePlus size={22}/></button></div><div className="rail-bottom"><button className="rail-btn" title="Settings" aria-label="Settings" onClick={()=>setModal("settings")}><Settings size={22}/></button><button className="avatar-button" onClick={()=>setModal("settings")} aria-label="My profile"><Avatar name={me.display_name} id={me.id}/></button></div></aside>
-    <aside className="sidebar"><header className="sidebar-header"><div><div className="brand-sub">Messages</div><h1>Chats</h1></div><button className="new-chat" aria-label="New conversation" onClick={()=>setModal("new")}><Plus size={23}/></button><div className="mobile-settings"><IconButton label="Settings" onClick={()=>setModal("settings")}><Settings size={22}/></IconButton></div></header>
-      <div className="sidebar-controls"><div className="search"><Search size={18}/><input aria-label="Search conversations" placeholder="Search chats" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<IconButton label="Clear search" onClick={()=>setSearch("")}><X size={15}/></IconButton>}</div><div className="filter-tabs">{["all","unread","groups"].map(f=><button key={f} onClick={()=>setFilter(f)} className={filter===f?"active":""}>{f[0].toUpperCase()+f.slice(1)}</button>)}</div></div>
-      <div className="chat-list">{chats.isLoading&&<p className="muted center">Loading conversations…</p>}{chats.isError&&<p className="error center">{errorText(chats.error)}</p>}{filterChats.map(c=><button className={"chat-list-item "+(selected===c.id?"active":"")} key={c.id} onClick={()=>select(c.id)}><Avatar name={c.name} id={c.id} group={c.kind==="group"} online={c.peer?.online}/><span className="chat-list-copy"><span><b>{c.name}</b><small>{c.last_message?date(c.last_message.created_at)===date(new Date().toISOString())?time(c.last_message.created_at):date(c.last_message.created_at):""}</small></span><span className="chat-preview"><span>{c.last_message?.sender_id===me.id?"You: ":""}<Preview message={c.last_message} privateKey={privateKey} uid={me.id}/></span>{c.unread>0&&<i>{Math.min(99,c.unread)}</i>}</span></span></button>)}
-      {!chats.isLoading&&!filterChats.length&&<div className="sidebar-empty"><MessageCircle size={30}/><p>{search?"No matching conversations":"No conversations yet"}</p><button className="text-button" onClick={()=>setModal("new")}>Start a conversation</button></div>}</div>
-      <footer className="connection"><i className={realtime.connected?"connected":""}/>{realtime.connected?"Connected":"Reconnecting…"}<span><Shield size={14}/> Private</span></footer>
+  const accountMenu=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!showMenu)return;
+    function closeOutside(event:MouseEvent){if(event.target instanceof Node&&!accountMenu.current?.contains(event.target))setShowMenu(false)}
+    function escape(event:KeyboardEvent){if(event.key==="Escape")setShowMenu(false)}
+    document.addEventListener("mousedown",closeOutside);document.addEventListener("keydown",escape);
+    return()=>{document.removeEventListener("mousedown",closeOutside);document.removeEventListener("keydown",escape)};
+  },[showMenu]);
+  return <div className={"app-shell "+(showMobile?"mobile-chat-open":"")}>
+    <header className="app-header">
+      <h1>Chat Application</h1>
+      <div className="account-menu" ref={accountMenu}>
+        <button className="menu-toggle" aria-label="Menu" aria-expanded={showMenu} onClick={()=>setShowMenu(!showMenu)}><Menu size={24}/></button>
+        {showMenu&&<div className="account-dropdown">
+          <p>{me.display_name}</p><hr/>
+          <button onClick={()=>{setShowMenu(false);setModal("settings")}}>Settings</button>
+          <button className="danger-text" onClick={()=>{setShowMenu(false);onLogout()}}>Logout</button>
+        </div>}
+      </div>
+    </header>
+    <aside className="sidebar">
+      <header className="sidebar-header"><h2>Chats</h2></header>
+      <div className="sidebar-controls"><div className="search"><Search size={16}/><input aria-label="Search conversations" placeholder="Search chats" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<IconButton label="Clear search" onClick={()=>setSearch("")}><X size={15}/></IconButton>}</div>
+      <div className="filter-tabs">{["all","unread","groups"].map(f=><button key={f} onClick={()=>setFilter(f)} className={filter===f?"active":""}>{f[0].toUpperCase()+f.slice(1)}</button>)}</div></div>
+      <div className="chat-list">
+        {chats.isLoading&&<p className="muted center">Loading conversations…</p>}{chats.isError&&<p className="error center">{errorText(chats.error)}</p>}
+        {filterChats.map(c=><button className={"chat-list-item "+(selected===c.id?"active":"")} aria-current={selected===c.id?"true":undefined} key={c.id} onClick={()=>select(c.id)}>
+          <span className="chat-list-copy"><span><b>{c.name}</b>{c.unread>0&&<i className="unread-count" aria-label={c.unread+" unread messages"}>{Math.min(99,c.unread)}</i>}</span>
+          <span className="chat-preview"><span>{c.last_message?.sender_id===me.id?"You: ":""}<Preview message={c.last_message} privateKey={privateKey} uid={me.id}/></span></span></span>
+        </button>)}
+        {!chats.isLoading&&!filterChats.length&&<p className="sidebar-empty">{search?"No matching conversations":"No conversations yet"}</p>}
+      </div>
+      <div className="sidebar-actions">
+        <button className="new-chat" onClick={()=>setModal("direct")}>New Chat</button>
+        <button className="new-group" onClick={()=>setModal("group")}>New Group</button>
+      </div>
+      <footer className="connection"><i className={realtime.connected?"connected":""}/>{realtime.connected?"Connected":"Reconnecting…"}<span><Shield size={13}/> Private</span></footer>
     </aside>
-    {selected&&detail.data?<ChatWindow key={selected} chat={detail.data} me={me} privateKey={privateKey} typingUsers={typingUsers} onTyping={()=>realtime.typing(selected)} onBack={()=>setShowMobile(false)} onInfo={()=>setModal("info")} onRefresh={()=>refresh(selected)}/>:<main className="chat-pane empty-pane"><div className="empty-feature"><div className="empty-icon"><MessageCircle size={44}/><span><Lock size={17}/></span></div><h2>{selected&&detail.isLoading?"Opening conversation…":"Your conversations, privately."}</h2><p>{selected&&detail.isError?errorText(detail.error):"Select a chat from the list or start a new conversation."}</p><button className="primary" onClick={()=>setModal("new")}><Plus size={18}/> New conversation</button></div></main>}
-    {modal==="new"&&<NewChat onClose={()=>setModal(null)} onCreated={id=>{refresh(id);select(id)}}/>}
+    {selected&&detail.data?<ChatWindow key={selected} chat={detail.data} me={me} privateKey={privateKey} typingUsers={typingUsers} onTyping={()=>realtime.typing(selected)} onBack={()=>setShowMobile(false)} onInfo={section=>setModal(section||"info")} onRefresh={()=>refresh(selected)}/>:<main className="chat-pane empty-pane">
+      {selected&&<div className="mobile-back empty-back"><IconButton label="Back to chats" onClick={()=>setShowMobile(false)}><ArrowLeft size={22}/></IconButton></div>}
+      <p className="muted">{selected&&detail.isLoading?"Opening conversation…":selected&&detail.isError?errorText(detail.error):"Select a chat to start messaging"}</p></main>}
+    {(modal==="direct"||modal==="group")&&<NewChat kind={modal} onClose={()=>setModal(null)} onCreated={id=>{refresh(id);select(id)}}/>}
     {modal==="settings"&&<SettingsPanel me={me} theme={theme} onTheme={onTheme} onClose={()=>setModal(null)} onMe={onMe} onLock={onLock} onLogout={onLogout}/>}
-    {modal==="info"&&detail.data&&<ChatInfo chat={detail.data} me={me} onClose={()=>setModal(null)} onChanged={()=>refresh()} onRemoved={()=>remove(detail.data!.id)}/>}
+    {(modal==="info"||modal==="add"||modal==="leave")&&detail.data&&<ChatInfo chat={detail.data} me={me} focusSection={modal==="add"||modal==="leave"?modal:undefined} onClose={()=>setModal(null)} onChanged={()=>refresh()} onRemoved={()=>remove(detail.data!.id)}/>}
   </div>
 }
 export default function App(){
   const qc=useQueryClient();
-  const [privateKey,setPrivateKey]=useState<PrivateKey|null>(null),[theme,setTheme]=useState(localStorage.getItem("messages.theme")||"dark");
+  const [privateKey,setPrivateKey]=useState<PrivateKey|null>(null),[theme,setTheme]=useState(localStorage.getItem("chat.classic.theme")==="dark"?"dark":"light");
   const session=useQuery({queryKey:["me"],queryFn:()=>api<Me>("/me"),retry:false,refetchOnWindowFocus:false});
-  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem("messages.theme",theme)},[theme]);
+  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem("chat.classic.theme",theme)},[theme]);
   function save(me:Me){qc.setQueryData(["me"],me)}
   async function logout(){
     try{
@@ -281,7 +352,7 @@ export default function App(){
     try{await api("/auth/logout","POST")}catch(e){if(!(e instanceof ApiError&&e.status===401)){window.alert("Could not sign out. Check your connection and try again.");return}}
     setPrivateKey(null);qc.clear();qc.setQueryData(["me"],null);
   }
-  if(session.isLoading)return <div className="auth-page center"><p>Loading Messages…</p></div>;
+  if(session.isLoading)return <div className="auth-page center"><p>Loading Chat Application…</p></div>;
   if(session.isError&&!(session.error instanceof ApiError&&session.error.status===401))return <div className="auth-page center"><p className="error">{errorText(session.error)}</p><button className="secondary" onClick={()=>session.refetch()}>Retry</button></div>;
   const me=session.data;
   if(!me)return <Auth onSuccess={save}/>;
