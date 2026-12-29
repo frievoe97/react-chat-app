@@ -1,184 +1,102 @@
-# Chat Application
+# Messages
 
-![FastAPI](https://img.shields.io/badge/fastapi-0.95.2-blue)
-![React](https://img.shields.io/badge/react-18.3.1-blue)
-![PostgreSQL](https://img.shields.io/badge/postgresql-13-blue)
-![Python](https://img.shields.io/badge/python-3.11-brightgreen)
-![License](https://img.shields.io/badge/license-MIT-yellow)
+A small, self-hosted web messenger based on the original React Chat App. React + TypeScript + Vite, FastAPI, PostgreSQL, OpenPGP, Docker Compose. The interface supports desktop and mobile layouts, dark/light themes and installation as a PWA.
 
-<img width="500" src="https://github.com/user-attachments/assets/b6498ee6-bfb4-41de-a82b-cef7a555c3a8">
-<img width="500" src="https://github.com/user-attachments/assets/eed71bef-6759-4f00-a6fa-73300a60abcd">
-<img width="500" src="https://github.com/user-attachments/assets/e59d73ce-ecbd-4a2c-817c-5abcbf9f69e4">
-
-
-This is a simple chat application built using FastAPI for the backend, React for the frontend, and PostgreSQL for the database. The application allows users to register, log in, chat with other users, and participate in group chats. The app also indicates when someone is typing. 
-
-There are several features planned for the future, but I wanted to upload this first version before it sits on my hard drive for too long.
+<img src="docs/screenshots/desktop.png" alt="Desktop messenger group chat" width="720">
+<img src="docs/screenshots/mobile.png" alt="Mobile group chat" width="220">
 
 ## Features
-- User registration and login
-- 1:1 messaging and group chats
-- See when someone is typing
-- WebSocket notifications
+- Username-based registration, revocable cookie sessions, profiles, privacy settings and account deletion.
+- Direct conversations and groups, targeted authenticated WebSockets, reconnect, presence and typing.
+- Paginated history, unread counts, delivery/read receipts, replies, edit/delete, reactions and encrypted file attachments (up to 8 MB).
+- Client-generated OpenPGP keys: signed/encrypted message bodies and attachments, encrypted private-key backup, separate local encryption passphrase and contact fingerprints.
+- Optional browser push (generic notifications without message content); database migrations, automated tests and container builds.
 
-## Future features
-- End-to-end encryption for messages
-- Online status and "last seen" visibility
-- Read receipts
-- Media sharing in chats
-- Real-time message sending via WebSocket (currently, only notifications for new API requests are sent)
+## Run locally with Docker
 
-## Project Structure
-
-The project is split into three main directories:
-
-- **backend**: Contains the FastAPI application.
-- **frontend**: Contains the React frontend application.
-- **mock**: Contains a Python script to insert mock data into the database.
-
-## Quickstart
-
-### Requirements
-
-- Docker
-- Docker Compose
-
-### Installation
-
-1. Clone the repository to your local machine.
-
-2. Navigate to the root directory of the project.
-
-3. Run the following command to start the entire application:
-
-```
-docker-compose up
+```sh
+cp .env.example .env
+# Generate a strong password (e.g. openssl rand -hex 32).
+# Fill POSTGRES_PASSWORD and DATABASE_URL in .env.
+# DATABASE_URL format: postgresql+psycopg://chatapp:<password>@db:5432/chatapp
+docker compose up --build -d
 ```
 
-This will start the backend, frontend, and PostgreSQL database.
+Open http://localhost:8080. Register two users in different browser profiles, create encryption keys with **separate passphrases**, and start a chat. The database and API have no host port; only the frontend listens on the loopback interface by default. Alembic runs automatically at backend startup.
 
-If the database is not already created, it will automatically initialize a new one.
+For production: use HTTPS in your reverse proxy (e.g. Nginx Proxy Manager), forward WebSocket upgrades to the frontend, set `APP_ORIGINS=https://your-domain.example`, `COOKIE_SECURE=true`, and choose whether to close public registration with `ALLOW_REGISTRATION=false`. If a reverse proxy runs in Docker, attach the frontend to an appropriate shared network instead of exposing the database. Set strong unique database credentials and configure backups. The current realtime hub and rate limiter are intentionally single-process, so run **one backend worker**. Configure rate limits at the reverse proxy too. Do not expose the backend directly.
 
-### Resetting the Database
+### Browser push
 
-If you want to reset the database, you can use the `reset_database.py` script located in the `backend` directory:
+Optional: generate a VAPID keypair using a trusted Web Push tool. Set `VAPID_PUBLIC_KEY` (base64url public key), `VAPID_PRIVATE_KEY` (private key in pywebpush-compatible base64url form) and `VAPID_SUBJECT` (e.g. `mailto:admin@example.com`) in the local environment, restart the backend, then enable push in Settings. On iOS, use the installed Home Screen web app. Supported browser push endpoints are restricted to known browser push services. Notifications are generic; online sessions receive realtime notifications, offline sessions may receive Web Push. Provider/device permissions and delivery are outside the application's control.
 
-1. Navigate to the backend directory:
+## Group rules and history
 
-```
+| Action | Behavior |
+|---|---|
+| Create group | Creator is the sole owner; chosen users become members. Maximum 50 active members. |
+| Add member | Owner or admin can add an account that has set up encryption. Duplicate active membership is rejected. The member sees the join event and future messages, not earlier messages or files. |
+| Remove member | Owner may remove admins/members; admins may remove only regular members. The removed account loses server access to the group, history, attachments, receipt updates, replies and messages. All connected clients receive a targeted update. |
+| Leave | Members/admins may leave freely. Owners must transfer ownership first or delete the group. |
+| Rejoin | Creates a new visible-history boundary. No access to messages from previous membership periods via the server. |
+| Roles | Only owner promotes/demotes admins or transfers ownership. Ownership transfer makes the former owner an admin. |
+| Delete group | Only owner. Soft-deletes the group and revokes all memberships; no user can reopen it through the API. Database backups/retention can still contain ciphertext. |
+| Delete account | Owner must transfer/delete owned groups first. Revokes account sessions, removes memberships and encrypted private-key backup, anonymizes account; other users retain messages/signature verification. Former direct chats are read-only. |
+| Concurrent changes | PostgreSQL conversation row locks serialize membership mutations and message sends. Every recipient change increments a revision; stale encryption envelopes are rejected (409). |
+| Edit after change | Disabled for messages created in a prior membership revision; this avoids re-encrypting old messages to a different audience. |
+
+System messages document membership changes. Metadata (group names, memberships, timestamps, reply references, reactions, receipt state and sender identity) remains visible to the server.
+
+**Important:** removing a member cannot erase messages/files they previously decrypted, downloaded, copied or captured. It prevents fetching via the server and excludes them from future encryption recipients. The rules are enforced server-side, not just hidden in the UI.
+
+## Encryption design and limits
+
+The client uses OpenPGP.js (not a custom RSA protocol) to generate/lock keys and encrypt each message to the current members, including the sender; messages are signed, checked against their chat/client/sender identity, and attachments are encrypted and bound by a signed digest. The server stores ciphertext and a passphrase-protected private-key backup. The encryption passphrase is **not** submitted to the server and should differ from the login password. Unlocking is local. Contact fingerprints are pinned on first use in the browser; compare fingerprints directly with contacts to verify identity. Lost passphrases are not recoverable. There is deliberately no silent key reset, rotation or escrow in this release.
+
+This is an experimental self-hosted messenger, **not an audited Signal-equivalent**. OpenPGP encryption to static recipients does not provide forward secrecy, post-compromise security or automatic key transparency; a compromised device, modified served web client or unverified initial contact key can compromise confidentiality. Secure HTTPS deployment and independent security review are required before using this for sensitive communication. Existing plaintext messages imported from the previous version are marked as legacy and are not retroactively encrypted. No message content is included in push notifications. The app does not cache plaintext for offline use.
+
+## Upgrade from the 2024 prototype
+
+The database schema and API are incompatible with the old implementation by design. The Compose file uses a **new** PostgreSQL volume so it cannot silently upgrade or overwrite the old PostgreSQL 13 cluster. Do not mount the old PostgreSQL 13 data directory into PostgreSQL 17.
+
+To preserve historical data:
+1. Back up the old database and restore a logical dump to a new PostgreSQL server. Test with a disposable copy.
+2. Point `DATABASE_URL` at the restored database. Run `alembic upgrade head` from `backend/` to create the new `chat_*` tables.
+3. Run `python import_legacy.py` for a dry run. Verify the counts, then run `python import_legacy.py --apply` once. The importer refuses nonempty new tables, keeps the old tables untouched, imports the existing password hashes (upgrades bcrypt on login), groups, direct conversations and legacy messages, and assigns the earliest remaining member as owner. Historical membership start is respected. It does not import server-held RSA private keys, duplicate memberships, deleted-user/orphaned messages or old receipt state; all imported history is marked read.
+4. Sign in with existing credentials and create new encryption keys. Every current member must set up keys before new messages can be sent. Review imported groups and names. The old tables/backups still contain historical sensitive data and require deliberate retention/disposal after verification.
+
+## Development
+
+Backend:
+```sh
 cd backend
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+export COOKIE_SECURE=false
+export APP_ORIGINS=http://localhost:5173
+alembic upgrade head
+uvicorn main:app --reload
+```
+SQLite is the default for **local development only**; configure PostgreSQL for real concurrency and production. API docs: http://localhost:8000/api/docs.
+
+Frontend:
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+Open http://localhost:5173. Vite proxies REST and WebSocket requests to the local backend.
+
+## Verification
+
+```sh
+cd backend && python -m pytest -q --cov --cov-report=term-missing
+cd ../frontend && npm ci && npm run build && npm run test:coverage
 ```
 
-2. Run the script using a virtual environment with the required dependencies:
+GitHub Actions runs the complete backend suite on SQLite and PostgreSQL, including PostgreSQL-only concurrency regressions, and validates Alembic migrations. Coverage is branch-aware and must be at least 90% for each backend run (excluding tests and Alembic migration scripts, which are exercised separately). The frontend unit suite measures API, cryptography and realtime modules, requiring 90% statement/line/function and 80% branch coverage. UI components are not included in that unit coverage; the Docker/Chromium end-to-end job tests the real application. Backend JUnit/coverage XML and frontend HTML/JSON coverage reports are available as workflow artifacts.
 
-```
-python reset_database.py
-```
+The test suite covers authentication/session rotation and expiry, request guards, group role transitions and rejoin history, endpoint access matrices, stale revisions, duplicate sends, concurrency, pagination, receipts, attachment restrictions, edits/deletes/reactions, presence privacy, realtime revocation/isolation, push subscription ownership and mocked delivery, legacy import dry runs and rollback, signed OpenPGP payloads and recipients, tampering and reconnect behaviour.
 
-### Inserting Mock Data
-
-To insert mock data into the database, you can use the script located in the `mock` directory. 
-
-1. Navigate to the `mock` directory:
-
-```
-cd mock
-```
-
-2. Set up a virtual environment and install the dependencies listed in `requirements.txt`:
-
-```
-pip install -r requirements.txt
-```
-
-3. Run the mock data script:
-
-```
-python main.py
-```
-
-## Backend API Documentation
-
-The FastAPI backend exposes several routes for user management, messaging, and group management.
-
-### User Routes
-
-- **POST `/users/register`**: Registers a new user. 
-  - Request body: 
-    - `username`: Username of the new user
-    - `full_name`: Full name of the user
-    - `password`: User's password
-    - `profile_picture`: URL to the user's profile picture (optional)
-
-- **POST `/users/login`**: Logs in a user and returns an access token.
-  - Request body:
-    - `username`: Username of the user
-    - `password`: Password of the user
-  
-- **DELETE `/users/delete_user/{user_id}`**: Deletes a user, their messages, and their group memberships.
-  - Parameters:
-    - `user_id`: The ID of the user to delete
-
-- **GET `/users/user_id/{username}`**: Fetches the user ID and public key of a user by their username.
-  
-- **GET `/users/username/{user_id}`**: Fetches the username of a user by their ID.
-
-- **POST `/users/set_typing_status`**: Updates the typing status of a user.
-  - Request body:
-    - `is_typing`: Boolean indicating if the user is typing.
-    - `typing_chat_id`: ID of the chat where the user is typing.
-
-### Message Routes
-
-- **POST `/messages/send_message`**: Sends a message to another user or group.
-  - Request body:
-    - `sender_id`: ID of the sender
-    - `receiver_id`: ID of the recipient (user or group)
-    - `content`: The content of the message
-  
-- **PUT `/messages/read`**: Marks one or more messages as "read".
-  - Request body:
-    - `user_id`: ID of the user reading the messages
-    - `message_ids`: List of message IDs to mark as read
-
-### Group Routes
-
-- **POST `/groups/create_group`**: Creates a new group.
-  - Request body:
-    - `name`: Name of the group
-  
-- **POST `/groups/add_user_to_group`**: Adds a user to a group.
-  - Request body:
-    - `user_id`: ID of the user to add
-    - `group_id`: ID of the group
-
-- **POST `/groups/leave_group`**: Allows a user to leave a group.
-  - Request body:
-    - `group_id`: ID of the group the user is leaving
-
-### WebSocket Routes
-
-- **WebSocket `/ws`**: This route manages WebSocket connections to handle real-time events, such as:
-  - Typing notifications
-  - Broadcasting messages to all connected users
-
-The WebSocket accepts JSON data to determine the type of message being sent (e.g., typing status or new message).
-
-## Frontend
-
-The frontend is a React application that interacts with the backend through both WebSocket and normal API requests. The user can register, log in, chat with other users, and participate in group chats.
-
-## Contributions
-
-There are several features planned for the future, so contributions are welcome! Some areas that need attention:
-
-- Encrypting messages
-- Implementing online status and read receipts
-- Sending messages over WebSocket
-- Media sharing functionality
-
-Feel free to fork this repository and submit pull requests.
-
-## Disclaimer
-
-This is an early version of the application. Many features are still missing, and there might be bugs. The purpose of this release is to get a basic version of the app running and uploaded before it gets forgotten on my hard drive.
+To run the browser smoke test on a fresh instance, install Python Playwright, install Chromium with `python -m playwright install chromium`, then run `CHAT_URL=http://localhost:8080 python scripts/browser_smoke.py`. It registers disposable Alice, Bob and Charlie accounts, tests real encrypted group messages/edits/replies/reactions, file download and deletion, join/removal/rejoin, reload and key unlock, owner transfer/leave/delete, mobile direct chat and logout. Optional `SCREENSHOT_DIR` writes desktop/mobile screenshots. To run the PostgreSQL tests locally, set `CHAT_TEST_DATABASE_URL` to a **disposable** PostgreSQL database with a name ending in `_test`. The tests create and drop their application tables; never point them at your deployment database. Push provider calls are mocked; real device push and production deployment still require testing. Coverage does not establish protocol security or prove the absence of bugs.

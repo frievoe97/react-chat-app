@@ -1,18 +1,10 @@
-# Base image
-FROM node:14
-
-# Set working directory
+FROM node:22-alpine AS build
 WORKDIR /app
-
-# Copy package.json and package-lock.json to the working directory
 COPY package.json package-lock.json ./
-
-# Install dependencies
-RUN npm install
-
-# Copy the rest of the application files
+RUN npm ci
 COPY . .
-
-# Expose port and start the app
-EXPOSE 3000
-CMD ["npm", "start"]
+RUN npm run build
+FROM nginx:alpine
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 80

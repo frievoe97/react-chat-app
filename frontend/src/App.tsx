@@ -1,0 +1,290 @@
+import {useState,useEffect,useRef,FormEvent} from "react";
+import {useQuery,useQueryClient,useInfiniteQuery} from "@tanstack/react-query";
+import {ArrowDown,ArrowLeft,Check,CheckCheck,ChevronDown,Copy,Download,Ellipsis,File,KeyRound,Lock,LogOut,MessageCircle,MessageSquarePlus,Moon,Paperclip,Plus,Search,Send,Settings,Shield,Smile,Sun,Trash2,Users,X} from "lucide-react";
+import {api,ApiError,errorText} from "./api";
+import {createKeys,unlockKey,PrivateKey,trustedKey,encryptPayload,decryptPayload,encryptFile,decryptFile,base64,sha256,fingerprint} from "./crypto";
+import {useRealtime,Event} from "./realtime";
+import type {Me,User,Chat,ChatDetail,Member,Message,Payload,Page} from "./types";
+
+function initials(name:string){return name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join("")||"?"}
+function time(t:string){return new Date(t).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}
+function date(t:string){return new Date(t).toLocaleDateString([], {month:"short",day:"numeric",year:new Date(t).getFullYear()===new Date().getFullYear()?undefined:"numeric"})}
+function Avatar({name,id=0,group=false,online=false}:{name:string;id?:number;group?:boolean;online?:boolean}){
+  return <span className="avatar" style={{"--hue":(id*67+210)%360} as React.CSSProperties}>{group?<Users size={19}/>:initials(name)}{online&&<i className="online-dot"/>}</span>
+}
+function IconButton({label,children,onClick,disabled=false}:{label:string;children:React.ReactNode;onClick:()=>void;disabled?:boolean}){
+  return <button type="button" className="icon-btn" title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>
+}
+function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}){
+  const ref=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{const dialog=ref.current;dialog?.showModal();return()=>dialog?.close()},[]);
+  return <dialog ref={ref} className="modal" onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===ref.current)onClose()}}><section><header><h2>{title}</h2><IconButton label="Close" onClick={onClose}><X size={20}/></IconButton></header>{children}</section></dialog>
+}
+function Auth({onSuccess}:{onSuccess:(me:Me)=>void}){
+  const [register,setRegister]=useState(false),[username,setUsername]=useState(""),[name,setName]=useState(""),[password,setPassword]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+  async function submit(e:FormEvent){e.preventDefault();setError("");setBusy(true);try{const me=await api<Me>(register?"/auth/register":"/auth/login","POST",register?{username,display_name:name,password}:{username,password});onSuccess(me)}catch(e){setError(errorText(e))}finally{setBusy(false)}}
+  return <div className="auth-page"><div className="auth-brand"><div className="logo-mark"><MessageCircle size={28}/></div><b>Messages</b></div><main className="auth-panel"><div className="logo-mark large"><MessageCircle size={34}/></div><h1>{register?"Create an account":"Welcome back"}</h1><p className="muted">{register?"Your private conversations start here.":"Sign in to your private messenger."}</p><form onSubmit={submit} className="form"><label>Username<input autoComplete="username" required value={username} maxLength={32} onChange={e=>setUsername(e.target.value)}/></label>{register&&<label>Display name<input autoComplete="name" required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>}<label>Password<input type="password" autoComplete={register?"new-password":"current-password"} required minLength={register?10:1} maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Please wait…":register?"Create account":"Sign in"}</button></form><button className="text-button" onClick={()=>{setRegister(!register);setError("")}}>{register?"Already registered? Sign in":"New here? Create an account"}</button></main><footer><Shield size={14}/> Self-hosted · OpenPGP encryption</footer></div>
+}
+function KeyGate({me,onUnlocked,onMe,onLogout}:{me:Me;onUnlocked:(key:PrivateKey)=>void;onMe:(me:Me)=>void;onLogout:()=>void}){
+  const [pass,setPass]=useState(""),[confirm,setConfirm]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const first=!me.public_key;
+  async function submit(e:FormEvent){
+    e.preventDefault();setBusy(true);setError("");
+    try{
+      if(first){
+        if(pass.length<12 || pass!==confirm)throw new Error("Use at least 12 characters and confirm the same passphrase.");
+        const keys=await createKeys(me.username,pass);
+        const key=await unlockKey(keys.encrypted_private_key,pass,keys.public_key);
+        const updated=await api<Me>("/me/keys","PUT",keys);onMe(updated);onUnlocked(key);
+      }else{
+        onUnlocked(await unlockKey(me.encrypted_private_key!,pass,me.public_key!));
+      }
+    }catch(error){setError(errorText(error))}finally{setBusy(false)}
+  }
+  return <div className="auth-page"><div className="auth-brand"><div className="logo-mark"><MessageCircle size={26}/></div><b>Messages</b></div><main className="auth-panel"><div className="logo-mark large"><KeyRound size={32}/></div><h1>{first?"Set up encryption":"Unlock your messages"}</h1><p className="muted">{first?"Choose a separate encryption passphrase. It protects your private key and is never sent to the server. Keep it safe: we cannot recover it for you.":"Your private key is encrypted. Unlock it locally to read or send messages."}</p><form className="form" onSubmit={submit}><label>Encryption passphrase<input type="password" autoComplete={first?"new-password":"current-password"} required value={pass} onChange={e=>setPass(e.target.value)}/></label>{first&&<label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirm} required onChange={e=>setConfirm(e.target.value)}/></label>}{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Working locally…":first?"Create encryption keys":"Unlock messages"}</button></form><button className="text-button" onClick={onLogout}>Sign out</button></main></div>
+}
+function useDecoded(message:Message|null,key:PrivateKey,uid:number){
+  const [decoded,setDecoded]=useState<{payload:Payload|null;error:string;loading:boolean}>({payload:null,error:"",loading:!!message});
+  useEffect(()=>{
+    let cancelled=false;
+    setDecoded({payload:null,error:"",loading:!!message&&!message.deleted_at&&message.kind==="encrypted"});
+    if(message&&!message.deleted_at&&message.kind==="encrypted")decryptPayload(message,key,uid).then(payload=>{if(!cancelled)setDecoded({payload,error:"",loading:false})}).catch(e=>{if(!cancelled)setDecoded({payload:null,error:errorText(e),loading:false})});
+    return()=>{cancelled=true};
+  },[message?.id,message?.content,message?.sender_public_key,message?.deleted_at,key,uid]);
+  return decoded;
+}
+function Preview({message,privateKey,uid}:{message:Message|null;privateKey:PrivateKey;uid:number}){
+  const {payload,error,loading}=useDecoded(message,privateKey,uid);
+  if(!message)return <span className="muted">No messages yet</span>;
+  if(message.deleted_at)return <span className="muted">Message deleted</span>;
+  if(message.kind==="system"||message.kind==="legacy")return <>{message.content}</>;
+  return <>{loading?"Encrypted message":error?"Unable to decrypt":payload?.text|| (payload?.file?"Attachment":"Message")}</>
+}
+function PersonSearch({excluded,onChoose}:{excluded:number[];onChoose:(u:User)=>void}){
+  const [q,setQ]=useState("");
+  const query=useQuery({queryKey:["users",q],queryFn:()=>api<User[]>("/users?q="+encodeURIComponent(q)),enabled:q.trim().length>=2});
+  const users=query.data?.filter(u=>!excluded.includes(u.id))||[];
+  return <div><div className="search"><Search size={17}/><input aria-label="Search users" placeholder="Username or name" value={q} onChange={e=>setQ(e.target.value)}/></div>{query.isFetching&&<p className="muted small">Searching…</p>}{query.isError&&<p className="error">{errorText(query.error)}</p>}{q.length>=2&&!query.isFetching&&users.length===0&&<p className="muted small">No matching users.</p>}<div className="person-results">{users.map(u=><button type="button" key={u.id} disabled={!u.public_key} className="person" onClick={()=>{onChoose(u);setQ("")}}><Avatar id={u.id} name={u.display_name}/><span><b>{u.display_name}</b><small>@{u.username}{!u.public_key?" · Encryption not set up":""}</small></span><Plus size={17}/></button>)}</div></div>
+}
+function NewChat({onClose,onCreated}:{onClose:()=>void;onCreated:(id:number)=>void}){
+  const [kind,setKind]=useState<"direct"|"group">("direct"),[selected,setSelected]=useState<User[]>([]),[name,setName]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  async function create(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{const result=await api<ChatDetail>("/chats","POST",{kind,name:kind==="group"?name:null,member_ids:selected.map(u=>u.id)});onCreated(result.id)}catch(e){setError(errorText(e))}finally{setBusy(false)}}
+  return <Modal title="New conversation" onClose={onClose}><div className="segmented"><button className={kind==="direct"?"selected":""} onClick={()=>{setKind("direct");setSelected([])}}><MessageCircle size={16}/> Direct</button><button className={kind==="group"?"selected":""} onClick={()=>{setKind("group");setSelected([])}}><Users size={16}/> Group</button></div><form className="form" onSubmit={create}>{kind==="group"&&<label>Group name<input value={name} maxLength={100} required onChange={e=>setName(e.target.value)}/></label>}<label>{kind==="direct"?"Find a person":"Add members"}</label><PersonSearch excluded={selected.map(u=>u.id)} onChoose={u=>setSelected(s=>kind==="direct"?[u]:[...s,u])}/><div className="chips">{selected.map(u=><button type="button" className="chip" key={u.id} onClick={()=>setSelected(s=>s.filter(x=>x.id!==u.id))}>{u.display_name}<X size={13}/></button>)}</div>{error&&<p className="error">{error}</p>}<button className="primary" disabled={busy||(kind==="direct"&&selected.length!==1)||(kind==="group"&&!name.trim())}>{busy?"Creating…":kind==="group"?"Create group":"Start chat"}</button></form></Modal>
+}
+function Identity({user}:{user:User}){
+  const [value,setValue]=useState("");
+  useEffect(()=>{let active=true;if(user.public_key)fingerprint(user.public_key).then(f=>{if(active)setValue(f)}).catch(()=>setValue("Invalid key"));else setValue("Not set up");return()=>{active=false}},[user.public_key]);
+  return <div className="identity"><b>{user.display_name}</b><code>{value}</code><button className="text-button" onClick={()=>navigator.clipboard.writeText(value)}><Copy size={14}/> Copy fingerprint</button></div>
+}
+function ChatInfo({chat,me,onClose,onChanged,onRemoved}:{chat:ChatDetail;me:Me;onClose:()=>void;onChanged:()=>void;onRemoved:()=>void}){
+  const [name,setName]=useState(chat.name),[error,setError]=useState(""),[busy,setBusy]=useState(false),[identity,setIdentity]=useState<Member|null>(null);
+  const admin=chat.role==="owner"||chat.role==="admin";
+  async function action(path:string,method:string,body?:unknown,exit=false){
+    setBusy(true);setError("");
+    try{await api("/chats/"+chat.id+path,method,body);if(exit)onRemoved();else onChanged()}catch(e){setError(errorText(e))}finally{setBusy(false)}
+  }
+  return <Modal title={chat.kind==="group"?"Group details":"Contact details"} onClose={onClose}><div className="info-heading"><Avatar id={chat.id} name={chat.name} group={chat.kind==="group"}/><div><h3>{chat.name}</h3><span className="muted">{chat.kind==="group"?chat.member_count+" members":chat.peer?.username}</span></div></div>
+    {chat.kind==="group"&&admin&&<form className="inline-form" onSubmit={e=>{e.preventDefault();action("","PATCH",{name})}}><input aria-label="Group name" value={name} onChange={e=>setName(e.target.value)} maxLength={100}/><button className="secondary" disabled={busy||!name.trim()||name===chat.name}>Rename</button></form>}
+    {chat.kind==="group"&&<p className="note"><Lock size={16}/> New members see messages from their join date. Removed members lose access immediately, but may keep downloaded copies.</p>}
+    <div className="section-label">Members</div><div className="member-list">{chat.members.map(m=><div className="member-row" key={m.id}><button className="person" onClick={()=>setIdentity(identity?.id===m.id?null:m)}><Avatar id={m.id} online={m.online} name={m.display_name}/><span><b>{m.display_name}{m.id===me.id?" (you)":""}</b><small>{chat.kind==="group"?m.role:"@"+m.username}</small></span><Shield size={15}/></button>{chat.kind==="group"&&m.id!==me.id&&admin&&(chat.role==="owner"||m.role==="member")&&<div className="member-actions">{chat.role==="owner"&&<select aria-label={"Role for "+m.display_name} value={m.role} disabled={busy} onChange={e=>action("/members/"+m.id,"PATCH",{role:e.target.value})}><option value="member">Member</option><option value="admin">Admin</option></select>}{m.role!=="owner"&&<IconButton label={"Remove "+m.display_name} disabled={busy} onClick={()=>{if(window.confirm("Remove "+m.display_name+" from the group?"))action("/members/"+m.id,"DELETE")}}><X size={17}/></IconButton>}{chat.role==="owner"&&<button className="text-button small" disabled={busy} onClick={()=>{if(window.confirm("Transfer ownership to "+m.display_name+"? You will become an admin."))action("/owner","POST",{user_id:m.id})}}>Make owner</button>}</div>}</div>)}</div>
+    {identity&&<Identity user={identity}/>}
+    {chat.kind==="group"&&admin&&<><div className="section-label">Add member</div><PersonSearch excluded={chat.members.map(m=>m.id)} onChoose={u=>{if(window.confirm("Add "+u.display_name+"? They will only see new messages."))action("/members","POST",{user_id:u.id})}}/></>}
+    {error&&<p role="alert" className="error">{error}</p>}
+    {chat.kind==="group"&&<div className="danger-zone">{chat.role==="owner"?<><p className="muted small">Transfer ownership before leaving, or delete this group for everyone.</p><button className="danger" disabled={busy} onClick={()=>{if(window.confirm("Delete this group for all members? This cannot be undone from the app."))action("","DELETE",undefined,true)}}><Trash2 size={16}/> Delete group</button></>:<button className="danger" disabled={busy} onClick={()=>{if(window.confirm("Leave this group and lose access to its message history?"))action("/members/"+me.id,"DELETE",undefined,true)}}><LogOut size={16}/> Leave group</button>}</div>}
+  </Modal>
+}
+const reactions=["👍","❤️","😂","😮","😢","🎉"];
+function MessageBubble({message,me,privateKey,onReply,onEdit,onDelete,onReact,chatRevision,reply}:{message:Message;me:Me;privateKey:PrivateKey;onReply:()=>void;onEdit:(payload:Payload)=>void;onDelete:()=>void;onReact:(emoji:string,active:boolean)=>void;chatRevision:number;reply?:Message}){
+  const {payload,error,loading}=useDecoded(message,privateKey,me.id);
+  const [menu,setMenu]=useState(false),[downloadError,setDownloadError]=useState(""),[downloading,setDownloading]=useState(false);
+  const mine=message.sender_id===me.id;
+  async function download(){
+    if(!payload?.file)return;
+    setDownloading(true);setDownloadError("");
+    try{
+      const response=await fetch("/api/chats/"+message.chat_id+"/messages/"+message.id+"/attachment");
+      if(!response.ok)throw new Error("Attachment is no longer available.");
+      const bytes=new Uint8Array(await response.arrayBuffer());
+      if(await sha256(bytes)!==payload.file.sha256)throw new Error("Attachment integrity check failed.");
+      const clear=await decryptFile(bytes,message,privateKey,me.id);
+      const url=URL.createObjectURL(new Blob([new Uint8Array(clear)],{type:"application/octet-stream"}));
+      const link=document.createElement("a");link.href=url;link.download=payload.file.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+    }catch(e){setDownloadError(errorText(e))}finally{setDownloading(false)}
+  }
+  if(message.kind==="system")return <div className="system-msg">{message.content} <span>{time(message.created_at)}</span></div>;
+  const counts=reactions.map(emoji=>({emoji,count:message.reactions.filter(r=>r.emoji===emoji).length,active:message.reactions.some(r=>r.emoji===emoji&&r.user_id===me.id)})).filter(r=>r.count);
+  return <div className={"message-row "+(mine?"mine":"")}><div className="bubble-wrap">{!mine&&<span className="sender-name">{message.sender_name}</span>}<div className={"bubble "+(mine?"own":"")}>
+    {message.reply_to_id&&<div className="quote"><b>{reply?.sender_name||"Reply"}</b><span>{reply?<Preview message={reply} privateKey={privateKey} uid={me.id}/>:"Earlier message"}</span></div>}
+    {message.deleted_at?<i className="muted">Message deleted</i>:message.kind==="legacy"?<><span className="legacy-tag">Imported · unencrypted</span><p>{message.content}</p></>:loading?<span className="muted">Decrypting…</span>:error?<span className="decrypt-error" title={error}><Lock size={14}/> Unable to decrypt</span>:<>{payload?.text&&<p>{payload.text}</p>}{payload?.file&&<button className="attachment" disabled={downloading} onClick={download}><File size={23}/><span><b>{payload.file.name}</b><small>{Math.ceil(payload.file.size/1024)} KB · Encrypted file</small></span><Download size={18}/></button>}{downloadError&&<p className="error">{downloadError}</p>}</>}
+    <div className="message-time">{message.edited_at&&"edited · "}{time(message.created_at)}{mine&&message.receipts&&(message.receipts.read===message.receipts.total&&message.receipts.total>0?<span className="read" title="Read by all recipients"><CheckCheck size={15}/></span>:message.receipts.delivered>0?<span title={message.receipts.delivered+" delivered; "+message.receipts.read+" read"}><CheckCheck size={15}/></span>:<Check size={15}/>)}</div>
+    </div>{counts.length>0&&<div className="reaction-counts">{counts.map(r=><button className={r.active?"active":""} key={r.emoji} onClick={()=>onReact(r.emoji,!r.active)}>{r.emoji} {r.count}</button>)}</div>}</div>
+    {!message.deleted_at&&<div className="bubble-actions"><IconButton label="Message actions" onClick={()=>setMenu(!menu)}><Ellipsis size={18}/></IconButton>{menu&&<div className="message-menu"><div className="emoji-list">{reactions.map(emoji=><button key={emoji} onClick={()=>{onReact(emoji,!message.reactions.some(r=>r.user_id===me.id&&r.emoji===emoji));setMenu(false)}}>{emoji}</button>)}</div><button onClick={()=>{onReply();setMenu(false)}}>Reply</button>{mine&&payload&&message.revision===chatRevision&&<button onClick={()=>{onEdit(payload);setMenu(false)}}>Edit</button>}{mine&&<button className="danger-text" onClick={()=>{onDelete();setMenu(false)}}>Delete</button>}</div>}</div>}
+  </div>
+}
+function SettingsPanel({me,theme,onTheme,onClose,onMe,onLock,onLogout}:{me:Me;theme:string;onTheme:(value:string)=>void;onClose:()=>void;onMe:(me:Me)=>void;onLock:()=>void;onLogout:()=>void}){
+  const [name,setName]=useState(me.display_name),[presence,setPresence]=useState(me.show_presence),[error,setError]=useState(""),[status,setStatus]=useState(""),[busy,setBusy]=useState(false),[deletePassword,setDeletePassword]=useState("");
+  async function save(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{onMe(await api<Me>("/me","PATCH",{display_name:name,show_presence:presence}));setStatus("Saved.")}catch(e){setError(errorText(e))}finally{setBusy(false)}}
+  async function deleteAccount(e:FormEvent){e.preventDefault();if(!window.confirm("Delete your account? You will lose your keys and group access. Recipients retain previously received messages."))return;setBusy(true);setError("");try{await api("/me","DELETE",{password:deletePassword});onLogout()}catch(e){setError(errorText(e))}finally{setBusy(false)}}
+  async function enablePush(){
+    setBusy(true);setError("");setStatus("");
+    try{
+      if(!("Notification" in window)||!("serviceWorker" in navigator)||!("PushManager" in window))throw new Error("Push notifications are not supported here. On iOS, install the app on your Home Screen.");
+      const config=await api<{public_key:string|null}>("/push/config");
+      if(!config.public_key)throw new Error("This server has not configured VAPID push keys.");
+      if(await Notification.requestPermission()!=="granted")throw new Error("Notifications were not allowed.");
+      const registration=await navigator.serviceWorker.getRegistration();
+      if(!registration)throw new Error("Service worker is not ready. Use the production app.");
+      const key=config.public_key.replace(/-/g,"+").replace(/_/g,"/");
+      const bytes=Uint8Array.from(atob(key+"=".repeat((4-key.length%4)%4)),c=>c.charCodeAt(0));
+      const sub=await registration.pushManager.getSubscription()||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+      await api("/push/subscribe","POST",sub.toJSON());setStatus("Push notifications enabled.");
+    }catch(e){setError(errorText(e))}finally{setBusy(false)}
+  }
+  async function disablePush(){
+    setBusy(true);setError("");try{const registration=await navigator.serviceWorker.getRegistration();const sub=await registration?.pushManager.getSubscription();if(sub){await api("/push/subscribe","DELETE",sub.toJSON());await sub.unsubscribe()}setStatus("Push notifications disabled.")}catch(e){setError(errorText(e))}finally{setBusy(false)}
+  }
+  return <Modal title="Settings" onClose={onClose}><div className="info-heading"><Avatar id={me.id} name={me.display_name}/><div><h3>{me.display_name}</h3><span className="muted">@{me.username}</span></div></div><form className="form" onSubmit={save}><label>Display name<input value={name} onChange={e=>setName(e.target.value)} required maxLength={100}/></label><label className="toggle"><input type="checkbox" checked={presence} onChange={e=>setPresence(e.target.checked)}/> Share online status and last seen</label><button className="secondary" disabled={busy}>Save profile</button></form>
+    <div className="section-label">Appearance</div><div className="segmented"><button className={theme==="dark"?"selected":""} onClick={()=>onTheme("dark")}><Moon size={16}/> Dark</button><button className={theme==="light"?"selected":""} onClick={()=>onTheme("light")}><Sun size={16}/> Light</button></div>
+    <div className="section-label">Notifications</div><p className="muted small">Push notifications never contain message content.</p><div className="inline-form"><button className="secondary" disabled={busy} onClick={enablePush}>Enable push</button><button className="secondary" disabled={busy} onClick={disablePush}>Disable</button></div>
+    <div className="section-label">Encryption identity</div><Identity user={me}/><p className="muted small">Compare fingerprints with your contacts out of band. Your encryption passphrase is required on every device. Keep a safe copy; there is no recovery.</p>
+    {error&&<p className="error">{error}</p>}{status&&<p className="success">{status}</p>}<div className="inline-form"><button className="secondary" onClick={onLock}><Lock size={16}/> Lock messages</button><button className="danger" onClick={onLogout}><LogOut size={16}/> Sign out</button></div><details className="danger-zone"><summary className="danger-text">Delete account</summary><p className="muted small">Transfer ownership or delete your groups first. This cannot be undone.</p><form className="form" onSubmit={deleteAccount}><label>Confirm login password<input type="password" autoComplete="current-password" value={deletePassword} required onChange={e=>setDeletePassword(e.target.value)}/></label><button className="danger" disabled={busy||!deletePassword}>Delete my account</button></form></details></Modal>
+}
+function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRefresh}:{chat:ChatDetail;me:Me;privateKey:PrivateKey;typingUsers:number[];onTyping:()=>void;onBack:()=>void;onInfo:()=>void;onRefresh:()=>void}){
+  const qc=useQueryClient();
+  const [draft,setDraft]=useState(""),[file,setFile]=useState<File|null>(null),[reply,setReply]=useState<Message|null>(null),[edit,setEdit]=useState<{message:Message;payload:Payload}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[atBottom,setAtBottom]=useState(true),[emojiOpen,setEmojiOpen]=useState(false);
+  const scrollRef=useRef<HTMLDivElement>(null),inputRef=useRef<HTMLTextAreaElement>(null),fileRef=useRef<HTMLInputElement>(null),lastReceipt=useRef(""),lastTyping=useRef(0),sendId=useRef<string|null>(null);
+  const history=useInfiniteQuery({queryKey:["messages",chat.id],queryFn:({pageParam})=>api<Page>("/chats/"+chat.id+"/messages"+(pageParam?"?before="+pageParam:"")),initialPageParam:null as number|null,getNextPageParam:last=>last.next_before??undefined});
+  const messages=(history.data?.pages||[]).slice().reverse().flatMap(p=>p.messages);
+  const newest=messages.at(-1)?.id;
+  useEffect(()=>{
+    if(atBottom&&scrollRef.current)scrollRef.current.scrollTop=scrollRef.current.scrollHeight;
+  },[newest,atBottom]);
+  useEffect(()=>{
+    if(!newest||!atBottom||!document.hasFocus())return;
+    const id=chat.id+":"+newest;
+    if(lastReceipt.current===id)return;
+    lastReceipt.current=id;
+    api("/chats/"+chat.id+"/receipt","PUT",{message_id:newest,read:true}).catch(()=>{lastReceipt.current=""});
+  },[newest,atBottom,chat.id]);
+  useEffect(()=>{
+    function focus(){if(newest&&atBottom){api("/chats/"+chat.id+"/receipt","PUT",{message_id:newest,read:true}).catch(()=>{})}}
+    window.addEventListener("focus",focus);return()=>window.removeEventListener("focus",focus)
+  },[newest,atBottom,chat.id]);
+  useEffect(()=>{
+    if(newest)api("/chats/"+chat.id+"/receipt","PUT",{message_id:newest,read:false}).catch(()=>{});
+  },[newest,chat.id]);
+  async function older(){
+    const node=scrollRef.current,oldHeight=node?.scrollHeight||0,oldTop=node?.scrollTop||0;
+    setAtBottom(false);
+    await history.fetchNextPage();
+    requestAnimationFrame(()=>{if(node)node.scrollTop=node.scrollHeight-oldHeight+oldTop});
+  }
+  function changeDraft(value:string){setDraft(value);sendId.current=null;if(Date.now()-lastTyping.current>1200){lastTyping.current=Date.now();onTyping()}}
+  async function send(){
+    if(busy||(!draft.trim()&&!file&&!edit?.payload.file))return;
+    setBusy(true);setError("");
+    try{
+      const latest=await api<ChatDetail>("/chats/"+chat.id);
+      if(latest.revision!==chat.revision){onRefresh();throw new Error("Membership changed. Review the current members and send again.")}
+      const recipients=await Promise.all(latest.members.map(u=>trustedKey(me.id,u)));
+      const clientId=edit?.message.client_id||sendId.current||crypto.randomUUID();
+      sendId.current=clientId;
+      const payload:Payload={chatId:chat.id,clientId,senderId:me.id,text:draft.trim()};
+      let attachment:string|undefined;
+      if(edit?.payload.file)payload.file=edit.payload.file;
+      if(file){
+        if(file.size>8*1024*1024)throw new Error("Files must be 8 MB or smaller.");
+        const encrypted=await encryptFile(file,recipients,privateKey);
+        attachment=base64(encrypted);payload.file={name:file.name,size:file.size,sha256:await sha256(encrypted)}
+      }
+      const ciphertext=await encryptPayload(payload,recipients,privateKey);
+      if(edit)await api("/chats/"+chat.id+"/messages/"+edit.message.id,"PATCH",{revision:latest.revision,ciphertext});
+      else await api("/chats/"+chat.id+"/messages","POST",{client_id:clientId,revision:latest.revision,ciphertext,attachment,reply_to_id:reply?.id});
+      setDraft("");setFile(null);setReply(null);setEdit(null);sendId.current=null;setAtBottom(true);onRefresh();inputRef.current?.focus();
+    }catch(e){setError(errorText(e));if(e instanceof ApiError&&e.status===409)onRefresh()}finally{setBusy(false)}
+  }
+  async function messageAction(path:string,method:string,body?:unknown){
+    setError("");try{await api("/chats/"+chat.id+"/messages/"+path,method,body);qc.invalidateQueries({queryKey:["messages",chat.id]});qc.invalidateQueries({queryKey:["chats"]})}catch(e){setError(errorText(e))}
+  }
+  const names=typingUsers.map(id=>chat.members.find(m=>m.id===id)?.display_name).filter(Boolean);
+  return <section className="chat-pane">
+    <header className="chat-header"><div className="mobile-back"><IconButton label="Back to chats" onClick={onBack}><ArrowLeft size={22}/></IconButton></div><button className="chat-heading" onClick={onInfo}><Avatar name={chat.name} id={chat.id} group={chat.kind==="group"} online={chat.peer?.online}/><span><b>{chat.name}</b><small>{names.length?names.join(", ")+" typing…":chat.kind==="group"?chat.member_count+" members":chat.peer?.online?"Online":chat.peer?.last_seen?"Last seen "+date(chat.peer.last_seen)+" · "+time(chat.peer.last_seen):"Private conversation"}</small></span><ChevronDown size={16}/></button><span className="secure-label"><Lock size={14}/> Encrypted</span><IconButton label="Chat details" onClick={onInfo}><Ellipsis size={22}/></IconButton></header>
+    <div className="message-scroll" ref={scrollRef} onScroll={e=>{const el=e.currentTarget;setAtBottom(el.scrollHeight-el.scrollTop-el.clientHeight<60)}}>
+      <div className="message-inner">
+        <div className="history-top">{history.hasNextPage&&<button className="text-button" onClick={older} disabled={history.isFetchingNextPage}>{history.isFetchingNextPage?"Loading…":"Load older messages"}</button>}<span className="note encryption-note"><Lock size={14}/> Messages are encrypted on your device. Verify contact fingerprints for identity assurance.</span>{chat.kind==="group"&&<span className="muted small">Your visible history starts when you joined.</span>}</div>
+        {history.isLoading&&<p className="muted center">Loading messages…</p>}{history.isError&&<p className="error center">{errorText(history.error)} <button className="text-button" onClick={()=>history.refetch()}>Retry</button></p>}
+        {!history.isLoading&&!messages.length&&<div className="empty-chat"><MessageCircle size={36}/><h3>Start the conversation</h3><p className="muted">Send your first message.</p></div>}
+        {messages.map((m,i)=><div key={m.id}>{(i===0||date(messages[i-1].created_at)!==date(m.created_at))&&<div className="date-divider"><span>{date(m.created_at)}</span></div>}<MessageBubble message={m} me={me} privateKey={privateKey} reply={messages.find(x=>x.id===m.reply_to_id)} chatRevision={chat.revision} onReply={()=>{setReply(m);setEdit(null);inputRef.current?.focus()}} onEdit={p=>{setEdit({message:m,payload:p});setReply(null);setFile(null);setDraft(p.text);inputRef.current?.focus()}} onDelete={()=>{if(window.confirm("Delete this message for everyone?"))messageAction(String(m.id),"DELETE")}} onReact={(emoji,active)=>messageAction(m.id+"/reaction","PUT",{emoji,active})}/></div>)}
+        {names.length>0&&<div className="typing-indicator"><i/><i/><i/><span>{names.join(", ")} typing</span></div>}
+      </div>
+    </div>
+    {!atBottom&&<button className="jump-bottom" onClick={()=>setAtBottom(true)}><ArrowDown size={18}/></button>}
+    <div className="composer-wrap">{error&&<div className="composer-error" role="alert">{error}<IconButton label="Dismiss error" onClick={()=>setError("")}><X size={15}/></IconButton></div>}
+      {reply&&<div className="composer-context"><div><b>Replying to {reply.sender_name}</b><small><Preview message={reply} privateKey={privateKey} uid={me.id}/></small></div><IconButton label="Cancel reply" onClick={()=>setReply(null)}><X size={17}/></IconButton></div>}
+      {edit&&<div className="composer-context"><div><b>Editing message</b><small>Membership changes prevent editing older messages.</small></div><IconButton label="Cancel edit" onClick={()=>{setEdit(null);setDraft("")}}><X size={17}/></IconButton></div>}
+      {file&&<div className="composer-context"><File size={18}/><div><b>{file.name}</b><small>{Math.ceil(file.size/1024)} KB</small></div><IconButton label="Remove file" onClick={()=>{setFile(null);sendId.current=null}}><X size={17}/></IconButton></div>}
+      <form className="composer" onSubmit={e=>{e.preventDefault();send()}}>
+        <input ref={fileRef} type="file" hidden onChange={e=>{const f=e.target.files?.[0];if(f){if(f.size>8*1024*1024)setError("Files must be 8 MB or smaller.");else{setFile(f);sendId.current=null}}e.target.value=""}}/>
+        <IconButton label="Attach file" disabled={!!edit||busy} onClick={()=>fileRef.current?.click()}><Paperclip size={21}/></IconButton>
+        <div className="emoji-container"><IconButton label="Insert emoji" onClick={()=>setEmojiOpen(!emojiOpen)}><Smile size={21}/></IconButton>{emojiOpen&&<div className="emoji-picker">{["😀","😂","❤️","👍","🎉","👋","🤔","🙌","😢","😎","🔥","🙏"].map(e=><button type="button" key={e} onClick={()=>{changeDraft(draft+e);setEmojiOpen(false);inputRef.current?.focus()}}>{e}</button>)}</div>}</div>
+        <textarea ref={inputRef} aria-label="Message" value={draft} maxLength={20000} rows={1} placeholder="Write a message…" disabled={busy} onChange={e=>changeDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
+        <button className="send-btn" aria-label={edit?"Save edit":"Send message"} disabled={busy||(!draft.trim()&&!file&&!edit?.payload.file)}>{busy?<span className="spinner"/>:edit?<Check size={21}/>:<Send size={20}/>}</button>
+      </form><div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
+    </div>
+  </section>
+}
+function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;privateKey:PrivateKey;theme:string;onTheme:(value:string)=>void;onMe:(me:Me)=>void;onLock:()=>void;onLogout:()=>void}){
+  const qc=useQueryClient();
+  const [selected,setSelected]=useState<number|null>(null),[search,setSearch]=useState(""),[filter,setFilter]=useState("all"),[modal,setModal]=useState<"new"|"settings"|"info"|null>(null),[typing,setTyping]=useState<Record<number,Record<number,number>>>({}),[now,setNow]=useState(Date.now()),[showMobile,setShowMobile]=useState(false);
+  const chats=useQuery({queryKey:["chats"],queryFn:()=>api<Chat[]>("/chats"),refetchInterval:30000});
+  const detail=useQuery({queryKey:["chat",selected],queryFn:()=>api<ChatDetail>("/chats/"+selected),enabled:selected!==null,refetchInterval:30000});
+  const refresh=(id:number|null=selected)=>{qc.invalidateQueries({queryKey:["chats"]});if(id!==null){qc.invalidateQueries({queryKey:["chat",id]});qc.invalidateQueries({queryKey:["messages",id]})}};
+  const remove=(id:number)=>{qc.removeQueries({queryKey:["chat",id]});qc.removeQueries({queryKey:["messages",id]});qc.setQueryData<Chat[]>(["chats"],old=>old?.filter(c=>c.id!==id));if(selected===id){setSelected(null);setShowMobile(false);setModal(null)}qc.invalidateQueries({queryKey:["chats"]})};
+  function onEvent(event:Event){
+    const id=event.chat_id;
+    if(event.type==="typing"&&id&&event.user_id){setTyping(old=>({...old,[id]:{...old[id],[event.user_id!]:Date.now()+3500}}));return}
+    if(event.type==="chat_removed"&&id){remove(id);return}
+    if(event.type==="presence"||event.type==="profile"){qc.invalidateQueries({queryKey:["chats"]});qc.invalidateQueries({queryKey:["chat"]});return}
+    if(id&&(event.type==="messages"||event.type==="chat_changed"||event.type==="receipt")){qc.invalidateQueries({queryKey:["chats"]});qc.invalidateQueries({queryKey:["messages",id]});if(event.type==="chat_changed")qc.invalidateQueries({queryKey:["chat",id]});
+      if(event.new_message&&event.sender_id!==me.id&&(!document.hasFocus()||selected!==id)&&typeof Notification!=="undefined"&&Notification.permission==="granted"){navigator.serviceWorker?.getRegistration().then(reg=>reg?.showNotification("Messages",{body:"You have a new message.",tag:"chat-"+id})).catch(()=>{})}
+    }
+  }
+  const realtime=useRealtime(true,onEvent,()=>refresh());
+  useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
+  useEffect(()=>{if(detail.error instanceof ApiError&&detail.error.status===404&&selected!==null)remove(selected);if(chats.error instanceof ApiError&&chats.error.status===401)onLogout()},[detail.error,chats.error,selected]);
+  const filterChats=(chats.data||[]).filter(c=>c.name.toLowerCase().includes(search.toLowerCase())&&(filter==="all"||filter==="unread"&&c.unread>0||filter==="groups"&&c.kind==="group"));
+  function select(id:number){setSelected(id);setShowMobile(true);setModal(null)}
+  const typingUsers=Object.entries(typing[selected||0]||{}).filter(([,until])=>until>now).map(([id])=>Number(id));
+  return <div className={"app-shell "+(showMobile?"mobile-chat-open":"")}><aside className="rail"><div className="logo-mark"><MessageCircle size={23}/></div><div className="rail-main"><button className="rail-btn active" title="Chats" aria-label="Chats" onClick={()=>setShowMobile(false)}><MessageCircle size={22}/></button><button className="rail-btn" title="New chat" aria-label="New chat" onClick={()=>setModal("new")}><MessageSquarePlus size={22}/></button></div><div className="rail-bottom"><button className="rail-btn" title="Settings" aria-label="Settings" onClick={()=>setModal("settings")}><Settings size={22}/></button><button className="avatar-button" onClick={()=>setModal("settings")} aria-label="My profile"><Avatar name={me.display_name} id={me.id}/></button></div></aside>
+    <aside className="sidebar"><header className="sidebar-header"><div><div className="brand-sub">Messages</div><h1>Chats</h1></div><button className="new-chat" aria-label="New conversation" onClick={()=>setModal("new")}><Plus size={23}/></button><div className="mobile-settings"><IconButton label="Settings" onClick={()=>setModal("settings")}><Settings size={22}/></IconButton></div></header>
+      <div className="sidebar-controls"><div className="search"><Search size={18}/><input aria-label="Search conversations" placeholder="Search chats" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<IconButton label="Clear search" onClick={()=>setSearch("")}><X size={15}/></IconButton>}</div><div className="filter-tabs">{["all","unread","groups"].map(f=><button key={f} onClick={()=>setFilter(f)} className={filter===f?"active":""}>{f[0].toUpperCase()+f.slice(1)}</button>)}</div></div>
+      <div className="chat-list">{chats.isLoading&&<p className="muted center">Loading conversations…</p>}{chats.isError&&<p className="error center">{errorText(chats.error)}</p>}{filterChats.map(c=><button className={"chat-list-item "+(selected===c.id?"active":"")} key={c.id} onClick={()=>select(c.id)}><Avatar name={c.name} id={c.id} group={c.kind==="group"} online={c.peer?.online}/><span className="chat-list-copy"><span><b>{c.name}</b><small>{c.last_message?date(c.last_message.created_at)===date(new Date().toISOString())?time(c.last_message.created_at):date(c.last_message.created_at):""}</small></span><span className="chat-preview"><span>{c.last_message?.sender_id===me.id?"You: ":""}<Preview message={c.last_message} privateKey={privateKey} uid={me.id}/></span>{c.unread>0&&<i>{Math.min(99,c.unread)}</i>}</span></span></button>)}
+      {!chats.isLoading&&!filterChats.length&&<div className="sidebar-empty"><MessageCircle size={30}/><p>{search?"No matching conversations":"No conversations yet"}</p><button className="text-button" onClick={()=>setModal("new")}>Start a conversation</button></div>}</div>
+      <footer className="connection"><i className={realtime.connected?"connected":""}/>{realtime.connected?"Connected":"Reconnecting…"}<span><Shield size={14}/> Private</span></footer>
+    </aside>
+    {selected&&detail.data?<ChatWindow key={selected} chat={detail.data} me={me} privateKey={privateKey} typingUsers={typingUsers} onTyping={()=>realtime.typing(selected)} onBack={()=>setShowMobile(false)} onInfo={()=>setModal("info")} onRefresh={()=>refresh(selected)}/>:<main className="chat-pane empty-pane"><div className="empty-feature"><div className="empty-icon"><MessageCircle size={44}/><span><Lock size={17}/></span></div><h2>{selected&&detail.isLoading?"Opening conversation…":"Your conversations, privately."}</h2><p>{selected&&detail.isError?errorText(detail.error):"Select a chat from the list or start a new conversation."}</p><button className="primary" onClick={()=>setModal("new")}><Plus size={18}/> New conversation</button></div></main>}
+    {modal==="new"&&<NewChat onClose={()=>setModal(null)} onCreated={id=>{refresh(id);select(id)}}/>}
+    {modal==="settings"&&<SettingsPanel me={me} theme={theme} onTheme={onTheme} onClose={()=>setModal(null)} onMe={onMe} onLock={onLock} onLogout={onLogout}/>}
+    {modal==="info"&&detail.data&&<ChatInfo chat={detail.data} me={me} onClose={()=>setModal(null)} onChanged={()=>refresh()} onRemoved={()=>remove(detail.data!.id)}/>}
+  </div>
+}
+export default function App(){
+  const qc=useQueryClient();
+  const [privateKey,setPrivateKey]=useState<PrivateKey|null>(null),[theme,setTheme]=useState(localStorage.getItem("messages.theme")||"dark");
+  const session=useQuery({queryKey:["me"],queryFn:()=>api<Me>("/me"),retry:false,refetchOnWindowFocus:false});
+  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem("messages.theme",theme)},[theme]);
+  function save(me:Me){qc.setQueryData(["me"],me)}
+  async function logout(){
+    try{
+      if("serviceWorker" in navigator){const reg=await navigator.serviceWorker.getRegistration();const sub=await reg?.pushManager.getSubscription();if(sub){try{await api("/push/subscribe","DELETE",sub.toJSON())}catch{/* best effort */}await sub.unsubscribe()}}
+    }catch{/* logout still required */}
+    try{await api("/auth/logout","POST")}catch(e){if(!(e instanceof ApiError&&e.status===401)){window.alert("Could not sign out. Check your connection and try again.");return}}
+    setPrivateKey(null);qc.clear();qc.setQueryData(["me"],null);
+  }
+  if(session.isLoading)return <div className="auth-page center"><p>Loading Messages…</p></div>;
+  if(session.isError&&!(session.error instanceof ApiError&&session.error.status===401))return <div className="auth-page center"><p className="error">{errorText(session.error)}</p><button className="secondary" onClick={()=>session.refetch()}>Retry</button></div>;
+  const me=session.data;
+  if(!me)return <Auth onSuccess={save}/>;
+  if(!privateKey)return <KeyGate me={me} onMe={save} onUnlocked={setPrivateKey} onLogout={logout}/>;
+  return <Messenger key={me.id} me={me} privateKey={privateKey} theme={theme} onTheme={setTheme} onMe={save} onLock={()=>{setPrivateKey(null);qc.removeQueries({queryKey:["messages"]});qc.removeQueries({queryKey:["chats"]});qc.removeQueries({queryKey:["chat"]})}} onLogout={logout}/>;
+}

@@ -1,210 +1,154 @@
-import logging
-logging.basicConfig(level=logging.INFO)
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
-from sqlalchemy import or_, and_
-from models import User, GroupMembership, Message, Group, UserMessageStatus
-from schemas import UserRegister, UserLogin, TokenResponse
-from database import get_db
-from auth import get_password_hash, create_access_token, verify_password, get_current_user, oauth2_scheme
+import os
+import secrets
+import time
+from collections import defaultdict, deque
+from threading import Lock
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, Query
+from sqlalchemy import select, or_, delete
 from sqlalchemy.exc import IntegrityError
-from pydantic import BaseModel
-from utils import generate_rsa_key_pair
+from sqlalchemy.orm import Session as DB
+from auth import COOKIE, dummy_hash, get_current_user, hash_password, password_valid, login_session, logout_session, hasher
+from database import get_db
+from models import Account, Chat, Membership, Session, now
+from schemas import Register, Login, Keys, Profile, DeleteAccount
+from service import public_user, self_user, member_ids, event_message
+from realtime import hub, peers
 
 router = APIRouter()
+attempts = defaultdict(deque)
+attempt_lock = Lock()
 
-@router.post("/register", response_model=TokenResponse)
-def register(user: UserRegister, db: Session = Depends(get_db)):
-    hashed_password = get_password_hash(user.password)
-    
-    # Generiere Schlüsselpaar
-    private_key, public_key = generate_rsa_key_pair()
-    
-    db_user = User(
-        username=user.username,
-        full_name=user.full_name,
-        hashed_password=hashed_password,
-        profile_picture=user.profile_picture,
-        public_key=public_key.decode('utf-8'),
-        private_key=private_key.decode('utf-8')
-    )
-    
-    db.add(db_user)
+def throttle(request, category, limit, seconds=60):
+    # Single-instance limit; do not trust arbitrary forwarded headers.
+    key = (request.client.host if request.client else "unknown", category)
+    with attempt_lock:
+        current = time.monotonic()
+        if len(attempts) >= 5000:
+            for k, entries in list(attempts.items()):
+                if not entries or current - entries[-1] > 300:
+                    del attempts[k]
+            if key not in attempts and len(attempts) >= 5000:
+                raise HTTPException(429, "Too many requests. Try again later.")
+        entries = attempts[key]
+        while entries and current - entries[0] > seconds:
+            entries.popleft()
+        if len(entries) >= limit:
+            raise HTTPException(429, "Too many requests. Try again later.")
+        entries.append(current)
+
+@router.post("/auth/register", status_code=201)
+def register(data: Register, request: Request, response: Response, db: DB=Depends(get_db, scope="function")):
+    throttle(request, "register", 10)
+    if os.getenv("ALLOW_REGISTRATION", "true").lower() != "true":
+        raise HTTPException(403, "Registration is closed.")
+    if not data.display_name.strip():
+        raise HTTPException(422, "Name is required.")
+    user = Account(username=data.username.lower(), display_name=data.display_name.strip(), password_hash=hash_password(data.password))
+    db.add(user)
     try:
-        db.commit()
-        db.refresh(db_user)
+        db.flush()
+        login_session(db, user, response, request.cookies.get(COOKIE))
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already exists")
-    
-    access_token = create_access_token(data={"sub": db_user.username})
-    return {"access_token": access_token, "user_id": db_user.id}
+        raise HTTPException(409, "Username already taken.")
+    return self_user(user)
 
-@router.post("/login", response_model=TokenResponse)
-def login(user: UserLogin, db: Session = Depends(get_db)):
-    db_user = db.query(User).filter(User.username == user.username).first()
-    if not db_user or not verify_password(user.password, db_user.hashed_password):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect username or password")
-    
-    # Hier solltest du Sicherheitsmaßnahmen treffen, wenn du die Schlüssel zurückgibst
-    access_token = create_access_token(data={"sub": db_user.username})
-    
-    # Achtung: In einer echten Anwendung solltest du den privaten Schlüssel nicht zurückgeben!
-    return {
-        "access_token": access_token,
-        "user_id": db_user.id,
-        "public_key": db_user.public_key,
-        "private_key": db_user.private_key  # Nur wenn wirklich nötig, ansonsten entfernen
-    }
+@router.post("/auth/login")
+def login(data: Login, request: Request, response: Response, db: DB=Depends(get_db, scope="function")):
+    throttle(request, "login", 30)
+    user = db.scalar(select(Account).where(Account.username == data.username.lower(), Account.deleted_at.is_(None)))
+    if not password_valid(data.password, user.password_hash if user else dummy_hash) or not user:
+        raise HTTPException(401, "Incorrect username or password.")
+    if not user.password_hash.startswith("$argon2") or hasher.check_needs_rehash(user.password_hash):
+        user.password_hash = hash_password(data.password)
+    login_session(db, user, response, request.cookies.get(COOKIE))
+    return self_user(user)
 
+@router.post("/auth/logout")
+def logout(request: Request, response: Response, background: BackgroundTasks, db: DB=Depends(get_db, scope="function")):
+    token = request.cookies.get(COOKIE)
+    logout_session(db, response, token)
+    background.add_task(hub.close_token, token)
+    return {"ok": True}
 
-@router.delete("/delete_user/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(get_db), token: str = Depends(oauth2_scheme)):
-    current_user = get_current_user(token, db)
-    if current_user.id != user_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Operation not allowed")
-    
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    
-    db.query(GroupMembership).filter(GroupMembership.user_id == user_id).delete()
-    db.query(Message).filter((Message.sender_id == user_id) | (Message.receiver_id == user_id)).delete()
-    
-    db.delete(user)
+@router.get("/me")
+def me(user: Account=Depends(get_current_user)):
+    return self_user(user)
+
+@router.patch("/me")
+def update_profile(data: Profile, background: BackgroundTasks, user: Account=Depends(get_current_user), db: DB=Depends(get_db, scope="function")):
+    if not data.display_name.strip():
+        raise HTTPException(422, "Name is required.")
+    user.display_name = data.display_name.strip()
+    user.show_presence = data.show_presence
     db.commit()
-    
-    return {"message": "User, their group memberships, and their messages deleted successfully"}
+    background.add_task(hub.emit, peers(db, user.id), {"type":"profile", "user_id":user.id})
+    return self_user(user)
 
-
-@router.get("/user_id/{username}")
-def get_user_id(username: str, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == username).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return {"user_id": user.id, "public_key": user.public_key}
-
-# Route für die Umwandlung von User ID zu Username
-@router.get("/username/{user_id}")
-def get_username(user_id: int, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return {"username": user.username}
-
-@router.get("/{user_id}/all_data")
-def get_all_user_data(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    if current_user.id != user_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Operation not allowed")
-
-    # Abrufen aller Gruppenmitgliedschaften des Benutzers
-    memberships = db.query(GroupMembership).all()
-    
-    # Liste der Gruppen-IDs, in denen der Benutzer Mitglied ist
-    group_ids = [membership.group_id for membership in memberships]
-    
-    # Abrufen aller Nachrichten, in denen der Benutzer beteiligt ist oder die an Gruppen gesendet wurden, in denen der Benutzer Mitglied ist
-    messages = db.query(Message).filter(
-        or_(
-            # Fall 1: Gruppen-Nachrichten
-            and_(
-                Message.is_group_message == True,
-                Message.receiver_id.in_(group_ids)  # Der Benutzer ist Mitglied der Gruppe
-            ),
-            
-            # Fall 2: Einzel-Nachrichten
-            and_(
-                Message.is_group_message == False,
-                # Entweder ist der Benutzer der Sender oder der Empfänger
-                or_(
-                    Message.sender_id == user_id,
-                    Message.receiver_id == user_id
-                ),
-                # encrypted_for_user_id MUSS gleich user_id sein
-                # Message.encrypted_for_user_id == user_id
-            )
-        )
-    ).all()
-    
-    # Abrufen aller Gruppen, in denen der Benutzer ist
-    groups = db.query(Group).filter(Group.id.in_(group_ids)).all()
-
-    # Abrufen aller Nutzer, mit denen Nachrichten ausgetauscht wurden
-    user_ids = set(
-        [message.sender_id for message in messages] +
-        [message.receiver_id for message in messages]
-    )
-    user_ids.discard(user_id)  # Entferne die eigene ID
-    # TODO: Es sollen NICHT alle Users gezogen
-    interacting_users = db.query(User).all()
-
-    # Abrufen des Status für jede Nachricht aus der UserMessageStatus-Tabelle
-    message_status_map = {
-        status.message_id: status.status
-        for status in db.query(UserMessageStatus).filter(UserMessageStatus.user_id == user_id).all()
-    }
-
-    return {
-        "messages": [
-            {
-                "id": msg.id,
-                "sender_id": msg.sender_id,
-                "receiver_id": msg.receiver_id,
-                "content": msg.content,
-                "timestamp": msg.timestamp,
-                "status": message_status_map.get(msg.id, "unknown")  # Füge den Status hinzu, falls vorhanden
-            }
-            for msg in messages
-        ],
-        "memberships": [
-            {
-                "group_id": membership.group_id,
-                "user_id": membership.user_id,
-                "joined_at": membership.joined_at
-            }
-            for membership in memberships
-        ],
-        "groups": [
-            {
-                "id": group.id,
-                "name": group.name,
-                "privateKey": group.private_key,
-                "publicKey": group.public_key
-            }
-            for group in groups
-        ],
-        "interacting_users": [
-            {
-                "id": user.id,
-                "isTyping": user.is_typing,
-                "typingChatId": user.typing_chat_id,
-                "username": user.username,
-                "fullname": user.full_name,
-                "publicKey": user.public_key
-            }
-            for user in interacting_users
-        ]
-    }
-
-# Pydantic Modell anpassen
-class TypingStatus(BaseModel):
-    is_typing: bool
-    typing_chat_id: int  # Neues Feld hinzugefügt
-
-@router.post("/set_typing_status")
-def set_typing_status(typing_status: TypingStatus, token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
-    current_user = get_current_user(token, db)
-    
-    user = db.query(User).filter(User.id == current_user.id).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-
-    user.is_typing = typing_status.is_typing
-    user.typing_chat_id = typing_status.typing_chat_id  # Setze den typing_chat_id
-
+@router.put("/me/keys")
+def setup_keys(data: Keys, background: BackgroundTasks, user: Account=Depends(get_current_user), db: DB=Depends(get_db, scope="function")):
+    # Keys are immutable in this release; forced replacement silently breaks trust/history.
+    locked = db.scalar(select(Account).where(Account.id == user.id).with_for_update(key_share=True).execution_options(populate_existing=True))
+    if locked.public_key:
+        raise HTTPException(409, "Keys already exist. Unlock your existing encryption key.")
+    if not data.public_key.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----") or not data.encrypted_private_key.startswith("-----BEGIN PGP PRIVATE KEY BLOCK-----"):
+        raise HTTPException(422, "Expected OpenPGP keys.")
+    locked.public_key = data.public_key
+    locked.encrypted_private_key = data.encrypted_private_key
     db.commit()
+    background.add_task(hub.emit, peers(db, user.id), {"type":"profile", "user_id":user.id})
+    return self_user(locked)
 
-    return {
-        "message": f"Typing status set to {typing_status.is_typing} for user {current_user.username}",
-        "typing_chat_id": typing_status.typing_chat_id
-    }
+@router.get("/users")
+def search_users(q: str=Query(min_length=2, max_length=100), user: Account=Depends(get_current_user), db: DB=Depends(get_db, scope="function")):
+    term = q.strip().lower()
+    if len(term) < 2:
+        return []
+    result = db.scalars(select(Account).where(Account.id != user.id, Account.deleted_at.is_(None), or_(Account.username.icontains(term, autoescape=True), Account.display_name.icontains(term, autoescape=True))).order_by(Account.username).limit(30))
+    return [public_user(u) for u in result]
+
+
+@router.delete("/me")
+def delete_account(data: DeleteAccount, request: Request, response: Response, background: BackgroundTasks, user: Account=Depends(get_current_user), db: DB=Depends(get_db, scope="function")):
+    throttle(request, "delete_account", 10)
+    if not password_valid(data.password, user.password_hash):
+        raise HTTPException(403, "Incorrect password.")
+    db.scalar(select(Account).where(Account.id == user.id).with_for_update(key_share=True).execution_options(populate_existing=True))
+    own = list(db.scalars(select(Membership).where(Membership.user_id == user.id, Membership.active).order_by(Membership.chat_id)))
+    # Serialize with group changes; owners may not disappear without transferring ownership.
+    chats = {}
+    for member in own:
+        chats[member.chat_id] = db.scalar(select(Chat).where(Chat.id == member.chat_id).with_for_update())
+    db.expire_all()
+    own = list(db.scalars(select(Membership).where(Membership.user_id == user.id, Membership.active).order_by(Membership.chat_id)))
+    if any(m.role == "owner" for m in own):
+        raise HTTPException(409, "Transfer ownership or delete your groups before deleting your account.")
+    changed = {}
+    for member in own:
+        chat = chats.get(member.chat_id)
+        if chat is None:
+            raise HTTPException(409, "Membership changed. Try again.")
+        member.active = False
+        member.left_at = now()
+        chat.revision += 1
+        if chat.kind == "group":
+            event_message(db, chat, f"{user.display_name} left the group.")
+        db.flush()
+        changed[chat.id] = member_ids(db,chat.id)
+    from models import PushSubscription
+    db.execute(delete(PushSubscription).where(PushSubscription.user_id == user.id))
+    db.execute(delete(Session).where(Session.user_id == user.id))
+    user.deleted_at = now()
+    user.username = "removed-" + secrets.token_hex(10)
+    user.display_name = "Deleted user"
+    user.password_hash = "deleted"
+    user.encrypted_private_key = None
+    user.show_presence = False
+    # Public key remains to verify previously signed messages stored by other users.
+    db.commit()
+    response.delete_cookie(COOKIE, path="/")
+    for cid, ids in changed.items():
+        background.add_task(hub.emit, ids, {"type":"chat_changed", "chat_id":cid})
+        background.add_task(hub.emit, [user.id], {"type":"chat_removed", "chat_id":cid})
+    background.add_task(hub.close_token, request.cookies.get(COOKIE))
+    return {"ok":True}
