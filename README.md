@@ -1,9 +1,32 @@
-# Messages
+# Chat Application
 
-A small, self-hosted web messenger based on the original React Chat App. React + TypeScript + Vite, FastAPI, PostgreSQL, OpenPGP, Docker Compose. The interface supports desktop and mobile layouts, dark/light themes and installation as a PWA.
+A small, self-hosted web messenger with its original 2024 blue–purple–pink gradient design, now powered by React + TypeScript + Vite, FastAPI, PostgreSQL, OpenPGP and Docker Compose. The classic light interface is the default, with a matching optional dark theme, responsive mobile navigation and installation as a PWA.
 
-<img src="docs/screenshots/desktop.png" alt="Desktop messenger group chat" width="720">
-<img src="docs/screenshots/mobile.png" alt="Mobile group chat" width="220">
+## Screenshots
+
+All screenshots are captured from the running app with disposable example accounts and real, encrypted conversations.
+
+### Desktop
+
+<img src="docs/screenshots/desktop.jpg" alt="Classic desktop group chat, with blue and green message bubbles" width="900">
+
+| Direct chat & encrypted files | Group management |
+| --- | --- |
+| <img src="docs/screenshots/direct.jpg" alt="Direct chat with an encrypted file attachment" width="460"> | <img src="docs/screenshots/group-details.jpg" alt="Group details, member roles and ownership controls" width="460"> |
+
+### Login and registration
+
+| Login | Register |
+| --- | --- |
+| <img src="docs/screenshots/login.jpg" alt="Original-style login on a pastel gradient" width="460"> | <img src="docs/screenshots/register.jpg" alt="Original-style registration form" width="460"> |
+
+### Mobile and group creation
+
+<img src="docs/screenshots/mobile-list.jpg" alt="Mobile chat list" width="220"> <img src="docs/screenshots/mobile.jpg" alt="Mobile group chat" width="220"> <img src="docs/screenshots/new-group.jpg" alt="Create new group dialog" width="360">
+
+### Optional dark mode
+
+<img src="docs/screenshots/dark.jpg" alt="Dark version of the classic gradient design" width="900">
 
 ## Features
 - Username-based registration, revocable cookie sessions, profiles, privacy settings and account deletion.
@@ -99,4 +122,4 @@ GitHub Actions runs the complete backend suite on SQLite and PostgreSQL, includi
 
 The test suite covers authentication/session rotation and expiry, request guards, group role transitions and rejoin history, endpoint access matrices, stale revisions, duplicate sends, concurrency, pagination, receipts, attachment restrictions, edits/deletes/reactions, presence privacy, realtime revocation/isolation, push subscription ownership and mocked delivery, legacy import dry runs and rollback, signed OpenPGP payloads and recipients, tampering and reconnect behaviour.
 
-To run the browser smoke test on a fresh instance, install Python Playwright, install Chromium with `python -m playwright install chromium`, then run `CHAT_URL=http://localhost:8080 python scripts/browser_smoke.py`. It registers disposable Alice, Bob and Charlie accounts, tests real encrypted group messages/edits/replies/reactions, file download and deletion, join/removal/rejoin, reload and key unlock, owner transfer/leave/delete, mobile direct chat and logout. Optional `SCREENSHOT_DIR` writes desktop/mobile screenshots. To run the PostgreSQL tests locally, set `CHAT_TEST_DATABASE_URL` to a **disposable** PostgreSQL database with a name ending in `_test`. The tests create and drop their application tables; never point them at your deployment database. Push provider calls are mocked; real device push and production deployment still require testing. Coverage does not establish protocol security or prove the absence of bugs.
+To run the browser smoke test on a fresh instance, install Python Playwright, install Chromium with `python -m playwright install chromium`, then run `CHAT_URL=http://localhost:8080 python scripts/browser_smoke.py`. It registers disposable Alice, Bob and Charlie accounts, tests real encrypted group messages/edits/replies/reactions, file download and deletion, join/removal/rejoin, reload and key unlock, owner transfer/leave/delete, mobile direct chat and logout. Optional `SCREENSHOT_DIR` writes desktop/mobile smoke-test screenshots. To regenerate all of the README images, use a fresh test instance and run `CHAT_URL=http://localhost:8080 python scripts/capture_screenshots.py`. It creates disposable Alex, Sam and Mia accounts, uses the real browser and sends encrypted example conversations. The classic light appearance is the default; the dark appearance is selectable from the header menu under Settings. To run the PostgreSQL tests locally, set `CHAT_TEST_DATABASE_URL` to a **disposable** PostgreSQL database with a name ending in `_test`. The tests create and drop their application tables; never point them at your deployment database. Push provider calls are mocked; real device push and production deployment still require testing. Coverage does not establish protocol security or prove the absence of bugs.
