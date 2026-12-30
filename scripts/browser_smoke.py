@@ -29,12 +29,12 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Create encryption keys").click()
         expect(page.get_by_role("heading",name="Chats",exact=True)).to_be_visible(timeout=20000)
         expect(page.locator(".connection .connected")).to_be_visible(timeout=10000)
-        # Protect the restored design against unintentionally changing the default theme/layout.
+        # Verify the commissioned flat monochrome design and real zero-state.
         expect(page.locator("html")).to_have_attribute("data-theme","light")
         expect(page.get_by_role("heading",name="Chat Application",exact=True)).to_be_visible()
-        assert page.locator(".sidebar").evaluate("(el) => el.getBoundingClientRect().width") == 256
-        gradient=page.locator(".app-shell").evaluate("(el) => getComputedStyle(el).backgroundImage")
-        assert all(color in gradient for color in ("rgb(191, 219, 254)","rgb(233, 213, 255)","rgb(251, 207, 232)")), gradient
+        expect(page.locator(".unread-display")).to_have_text("00")
+        assert page.locator(".app-shell").evaluate("(el) => getComputedStyle(el).backgroundImage") == "none"
+        assert page.locator(".search").evaluate("(el) => getComputedStyle(el).borderRadius") == "0px"
 
         pages.append(page)
         print("Registered/unlocked",name,flush=True)
@@ -50,15 +50,22 @@ with sync_playwright() as pw:
     expect(alice.get_by_text("Before Charlie joined",exact=True).last).to_be_visible(timeout=15000)
     bob.locator(".chat-list-item").filter(has_text="Demo group").click()
     expect(bob.get_by_text("Before Charlie joined",exact=True).last).to_be_visible(timeout=15000)
-    assert alice.locator(".message-row.mine .bubble").last.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(239, 246, 255)"
-    assert bob.locator(".message-row:not(.mine) .bubble").last.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(240, 253, 244)"
+    assert alice.locator(".message-row.mine .bubble").last.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(8, 8, 8)"
+    assert bob.locator(".message-row:not(.mine) .bubble").last.evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(255, 255, 255)"
+    # Incoming and outgoing messages align against opposite content edges.
+    for page,selector,edge in ((alice,".message-row.mine .bubble","right"),(bob,".message-row:not(.mine) .bubble","left")):
+        bubble=page.locator(selector).last
+        assert bubble.evaluate("(el, edge) => Math.abs(el.getBoundingClientRect()[edge]-el.closest('.message-row').getBoundingClientRect()[edge]) < 2",edge)
+        divider=page.locator(".date-divider").last
+        assert divider.evaluate("(el) => el.querySelector('.date-number').textContent === String(new Date(el.querySelector('time').dateTime).getDate()).padStart(2,'0')+'.'")
+
 
     alice.get_by_role("button",name="Add Member",exact=True).click()
     expect(alice.get_by_label("Search users")).to_be_focused()
     alice.get_by_label("Search users").fill("charlie")
     alice.once("dialog",lambda d:d.accept())
     alice.get_by_role("button",name="Charlie @charlie").click()
-    expect(alice.get_by_text("Charlie",exact=True)).to_be_visible(timeout=15000)
+    expect(alice.get_by_role("dialog").get_by_text("Charlie",exact=True)).to_be_visible(timeout=15000)
     alice.get_by_role("button",name="Close",exact=True).click()
     alice.get_by_label("Message",exact=True).fill("After Charlie joined")
     alice.get_by_role("button",name="Send message",exact=True).click()
@@ -69,6 +76,7 @@ with sync_playwright() as pw:
     alice.get_by_role("button",name="Chat details").click()
     alice.once("dialog",lambda d:d.accept())
     alice.get_by_role("button",name="Remove Bob").click()
+    expect(bob.get_by_role("heading",name="Chats",exact=True)).to_be_visible(timeout=15000)
     expect(bob.locator(".chat-list-item").filter(has_text="Demo group")).to_have_count(0,timeout=15000)
     alice.get_by_role("button",name="Close",exact=True).click()
     alice.get_by_label("Message",exact=True).fill("Only active members")
@@ -123,7 +131,7 @@ with sync_playwright() as pw:
     alice.get_by_label("Search users").fill("bob")
     alice.once("dialog",lambda d:d.accept())
     alice.get_by_role("button",name="Bob @bob").click()
-    expect(alice.get_by_text("Bob",exact=True)).to_be_visible(timeout=15000)
+    expect(alice.get_by_role("dialog").get_by_text("Bob",exact=True)).to_be_visible(timeout=15000)
     alice.get_by_role("button",name="Close",exact=True).click()
     alice.get_by_label("Message",exact=True).fill("Welcome back Bob")
     alice.get_by_role("button",name="Send message",exact=True).click()
@@ -170,6 +178,7 @@ with sync_playwright() as pw:
     expect(charlie.get_by_role("button",name="Delete group")).to_be_visible(timeout=15000)
     charlie.once("dialog",lambda d:d.accept())
     charlie.get_by_role("button",name="Delete group").click()
+    expect(bob.get_by_role("heading",name="Chats",exact=True)).to_be_visible(timeout=15000)
     expect(bob.locator(".chat-list-item").filter(has_text="Demo group")).to_have_count(0,timeout=15000)
     expect(charlie.locator(".chat-list-item").filter(has_text="Demo group")).to_have_count(0,timeout=15000)
     # Start a direct conversation on the mobile viewport, then log out.
@@ -184,10 +193,57 @@ with sync_playwright() as pw:
     expect(row(bob,"Mobile direct message")).to_be_visible(timeout=15000)
     charlie.get_by_role("button",name="Back to chats").click()
     expect(charlie.get_by_role("heading",name="Chats",exact=True)).to_be_visible()
+    # New navigation: actual archive, contacts, per-account persistent preference.
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_be_visible()
+    charlie.locator(".chat-list-item").filter(has_text="Bob").click()
+    charlie.get_by_role("button",name="Archive",exact=True).click()
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_have_count(0)
+    charlie.get_by_role("button",name="Archive",exact=True).click()
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_be_visible()
+    # Archived conversations continue to receive real messages.
+    bob.get_by_label("Message",exact=True).fill("Still delivered while archived")
+    bob.get_by_role("button",name="Send message").click()
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_contain_text("Still delivered while archived",timeout=15000)
+    charlie.reload()
+    charlie.get_by_label("Encryption passphrase").fill(encryption_passphrase)
+    charlie.get_by_role("button",name="Unlock messages").click()
+    expect(charlie.get_by_role("heading",name="Chats",exact=True)).to_be_visible(timeout=15000)
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_have_count(0)
+    charlie.get_by_role("button",name="Contacts",exact=True).click()
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_be_visible()
+    charlie.get_by_role("button",name="Archive",exact=True).click()
+    charlie.locator(".chat-list-item").filter(has_text="Bob").click()
+    expect(row(charlie,"Still delivered while archived")).to_be_visible(timeout=15000)
+    charlie.get_by_role("button",name="Unarchive",exact=True).click()
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_have_count(0)
+    charlie.get_by_role("button",name="Chats",exact=True).click()
+    expect(charlie.locator(".chat-list-item").filter(has_text="Bob")).to_be_visible()
+    # Responsive overview and thread, including smallest supported viewport.
+    for width in (320,390,768,1280):
+        charlie.set_viewport_size({"width":width,"height":844})
+        assert charlie.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        charlie.locator(".chat-list-item").filter(has_text="Bob").click()
+        expect(charlie.get_by_label("Message",exact=True)).to_be_visible()
+        expect(charlie.locator(".date-divider time").last).to_be_visible()
+        assert charlie.locator(".bubble").last.evaluate("(el) => getComputedStyle(el).borderRadius") == "0px"
+        assert charlie.locator(".bubble").last.evaluate("(el) => getComputedStyle(el).boxShadow") == "none"
+        assert charlie.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        charlie.get_by_role("button",name="Back to chats").click()
+    charlie.set_viewport_size({"width":390,"height":844})
     charlie.get_by_role("button",name="Menu",exact=True).click()
-    charlie.get_by_role("button",name="Settings",exact=True).click()
+    charlie.locator(".account-dropdown").get_by_role("button",name="Settings",exact=True).click()
     charlie.get_by_role("button",name="Dark",exact=True).click()
     expect(charlie.locator("html")).to_have_attribute("data-theme","dark")
+    charlie.get_by_role("button",name="Close",exact=True).click()
+    charlie.locator(".chat-list-item").filter(has_text="Bob").click()
+    expect(row(charlie,"Mobile direct message")).to_be_visible()
+    assert row(charlie,"Mobile direct message").locator(".bubble").evaluate("(el) => getComputedStyle(el).backgroundColor") == "rgb(255, 255, 255)"
+    charlie.reload()
+    expect(charlie.locator("html")).to_have_attribute("data-theme","dark")
+    charlie.get_by_label("Encryption passphrase").fill(encryption_passphrase)
+    charlie.get_by_role("button",name="Unlock messages").click()
+    expect(charlie.get_by_role("heading",name="Chats",exact=True)).to_be_visible(timeout=15000)
+    charlie.get_by_role("button",name="Settings",exact=True).click()
     charlie.get_by_role("button",name="Light",exact=True).click()
     expect(charlie.locator("html")).to_have_attribute("data-theme","light")
     assert charlie.evaluate("document.documentElement.scrollWidth <= innerWidth")

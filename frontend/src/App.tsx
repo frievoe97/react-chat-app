@@ -1,16 +1,17 @@
 import {useState,useEffect,useRef,FormEvent} from "react";
 import {useQuery,useQueryClient,useInfiniteQuery} from "@tanstack/react-query";
-import {ArrowDown,ArrowLeft,Check,CheckCheck,Copy,Download,Ellipsis,File,Lock,LogOut,Menu,Moon,Paperclip,Plus,Search,Shield,Smile,Sun,Trash2,Users,X} from "lucide-react";
+import {ArrowDown,ArrowLeft,ArrowRight,Check,CheckCheck,Copy,Download,Ellipsis,File,Lock,LogOut,Menu,Moon,Plus,Search,Shield,Smile,Sun,Trash2,Users,X} from "lucide-react";
+import {archiveKey,readArchive,writeArchive,inboxChats,unreadCount,dayParts,type InboxView} from "./navigation";
 import {api,ApiError,errorText} from "./api";
 import {createKeys,unlockKey,PrivateKey,trustedKey,encryptPayload,decryptPayload,encryptFile,decryptFile,base64,sha256,fingerprint} from "./crypto";
 import {useRealtime,Event} from "./realtime";
 import type {Me,User,Chat,ChatDetail,Member,Message,Payload,Page} from "./types";
 
 function initials(name:string){return name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join("")||"?"}
-function time(t:string){return new Date(t).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}
+function time(t:string){return new Date(t).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",hourCycle:"h23"})}
 function date(t:string){return new Date(t).toLocaleDateString([], {month:"short",day:"numeric",year:new Date(t).getFullYear()===new Date().getFullYear()?undefined:"numeric"})}
-function Avatar({name,id=0,group=false,online=false}:{name:string;id?:number;group?:boolean;online?:boolean}){
-  return <span className="avatar" style={{"--hue":(id*67+210)%360} as React.CSSProperties}>{group?<Users size={19}/>:initials(name)}{online&&<i className="online-dot"/>}</span>
+function Avatar({name,group=false,online=false}:{name:string;id?:number;group?:boolean;online?:boolean}){
+  return <span className="avatar">{group?<Users size={19}/>:initials(name)}{online&&<i className="online-dot"/>}</span>
 }
 function IconButton({label,children,onClick,disabled=false}:{label:string;children:React.ReactNode;onClick:()=>void;disabled?:boolean}){
   return <button type="button" className="icon-btn" title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>
@@ -18,24 +19,33 @@ function IconButton({label,children,onClick,disabled=false}:{label:string;childr
 function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}){
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{const dialog=ref.current;dialog?.showModal();return()=>dialog?.close()},[]);
-  return <dialog ref={ref} className="modal" onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===ref.current)onClose()}}><section><header><h2>{title}</h2><IconButton label="Close" onClick={onClose}><X size={20}/></IconButton></header>{children}</section></dialog>
+  return <dialog ref={ref} className="modal" aria-label={title} onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===ref.current)onClose()}}><section><header><h2>{title}</h2><IconButton label="Close" onClick={onClose}><X size={20}/></IconButton></header>{children}</section></dialog>
 }
-function Auth({onSuccess}:{onSuccess:(me:Me)=>void}){
+function ThemeButton({theme,onTheme}:{theme:string;onTheme:(value:string)=>void}){
+  return <IconButton label={theme==="light"?"Switch to dark mode":"Switch to light mode"} onClick={()=>onTheme(theme==="light"?"dark":"light")}>{theme==="light"?<Moon size={18}/>:<Sun size={18}/>}</IconButton>
+}
+function AuthLayout({number,title,theme,onTheme,children}:{number:string;title:string;theme:string;onTheme:(value:string)=>void;children:React.ReactNode}){
+  return <div className="auth-page">
+    <header className="auth-header"><span><b>Chat Application</b> // {number} // {title}</span><ThemeButton theme={theme} onTheme={onTheme}/></header>
+    <div className="auth-stage" data-section={number}><div className="auth-number" aria-hidden="true">{number}</div><div className="auth-side-label" aria-hidden="true">Authentication // {number}</div><main className="auth-panel">{children}</main></div>
+  </div>
+}
+function Auth({onSuccess,theme,onTheme}:{onSuccess:(me:Me)=>void;theme:string;onTheme:(value:string)=>void}){
   const [register,setRegister]=useState(false),[username,setUsername]=useState(""),[name,setName]=useState(""),[password,setPassword]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   async function submit(e:FormEvent){e.preventDefault();setError("");setBusy(true);try{const me=await api<Me>(register?"/auth/register":"/auth/login","POST",register?{username,display_name:name,password}:{username,password});onSuccess(me)}catch(e){setError(errorText(e))}finally{setBusy(false)}}
-  return <div className="auth-page"><main className="auth-panel">
-    <h1>{register?"Register":"Login"}</h1>
+  return <AuthLayout number={register?"02":"00"} title={register?"Register":"Login"} theme={theme} onTheme={onTheme}>
+    <h1>{register?"Create account":"Login"}</h1>
     <form onSubmit={submit} className="form">
-      <label>Username<input autoComplete="username" required value={username} maxLength={32} onChange={e=>setUsername(e.target.value)}/></label>
-      {register&&<label>Full Name<input autoComplete="name" required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>}
-      <label>Password<input type="password" autoComplete={register?"new-password":"current-password"} required minLength={register?10:1} maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>
+      <label><span><span aria-hidden="true">01 // </span>Username</span><input aria-label="Username" placeholder="Username" autoComplete="username" required value={username} maxLength={32} onChange={e=>setUsername(e.target.value)}/></label>
+      {register&&<label><span><span aria-hidden="true">02 // </span>Full Name</span><input aria-label="Full Name" placeholder="Full name" autoComplete="name" required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label>}
+      <label><span><span aria-hidden="true">{register?"03":"02"} // </span>Password</span><input aria-label="Password" placeholder="Password" type="password" autoComplete={register?"new-password":"current-password"} required minLength={register?10:1} maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>
       {error&&<p role="alert" className="error">{error}</p>}
-      <button className="primary" disabled={busy}>{busy?"Please wait…":register?"Register":"Login"}</button>
+      <button className="primary" disabled={busy}>{busy?"Please wait…":register?"Register":"Login"} <ArrowRight aria-hidden="true" size={20}/></button>
     </form>
     <button className="text-button auth-toggle" onClick={()=>{setRegister(!register);setError("")}}>{register?"Already have an account? Login":"Need an account? Register"}</button>
-  </main></div>
+  </AuthLayout>
 }
-function KeyGate({me,onUnlocked,onMe,onLogout}:{me:Me;onUnlocked:(key:PrivateKey)=>void;onMe:(me:Me)=>void;onLogout:()=>void}){
+function KeyGate({me,onUnlocked,onMe,onLogout,theme,onTheme}:{theme:string;onTheme:(value:string)=>void;me:Me;onUnlocked:(key:PrivateKey)=>void;onMe:(me:Me)=>void;onLogout:()=>void}){
   const [pass,setPass]=useState(""),[confirm,setConfirm]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const first=!me.public_key;
   async function submit(e:FormEvent){
@@ -51,7 +61,7 @@ function KeyGate({me,onUnlocked,onMe,onLogout}:{me:Me;onUnlocked:(key:PrivateKey
       }
     }catch(error){setError(errorText(error))}finally{setBusy(false)}
   }
-  return <div className="auth-page"><main className="auth-panel key-panel"><h1>{first?"Set up encryption":"Unlock your messages"}</h1><p className="muted">{first?"Choose a separate encryption passphrase. It protects your private key and is never sent to the server. Keep it safe: we cannot recover it for you.":"Your private key is encrypted. Unlock it locally to read or send messages."}</p><form className="form" onSubmit={submit}><label>Encryption passphrase<input type="password" autoComplete={first?"new-password":"current-password"} required value={pass} onChange={e=>setPass(e.target.value)}/></label>{first&&<label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirm} required onChange={e=>setConfirm(e.target.value)}/></label>}{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Working locally…":first?"Create encryption keys":"Unlock messages"}</button></form><button className="text-button" onClick={onLogout}>Sign out</button></main></div>
+  return <AuthLayout number="00" title="Encryption" theme={theme} onTheme={onTheme}><h1>{first?"Set up encryption":"Unlock your messages"}</h1><p className="muted">{first?"Choose a separate encryption passphrase. It protects your private key and is never sent to the server. Keep it safe: we cannot recover it for you.":"Your private key is encrypted. Unlock it locally to read or send messages."}</p><form className="form" onSubmit={submit}><label>Encryption passphrase<input type="password" autoComplete={first?"new-password":"current-password"} required value={pass} onChange={e=>setPass(e.target.value)}/></label>{first&&<label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirm} required onChange={e=>setConfirm(e.target.value)}/></label>}{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Working locally…":first?"Create encryption keys":"Unlock messages"}</button></form><button className="text-button" onClick={onLogout}>Sign out</button></AuthLayout>
 }
 function useDecoded(message:Message|null,key:PrivateKey,uid:number){
   const [decoded,setDecoded]=useState<{payload:Payload|null;error:string;loading:boolean}>({payload:null,error:"",loading:!!message});
@@ -141,7 +151,7 @@ function MessageBubble({message,me,privateKey,onReply,onEdit,onDelete,onReact,ch
   }
   if(message.kind==="system")return <div className="system-msg">{message.content} <span>{time(message.created_at)}</span></div>;
   const counts=reactions.map(emoji=>({emoji,count:message.reactions.filter(r=>r.emoji===emoji).length,active:message.reactions.some(r=>r.emoji===emoji&&r.user_id===me.id)})).filter(r=>r.count);
-  return <div className={"message-row "+(mine?"mine":"")}><div className="bubble-wrap"><div className="message-meta"><span className="sender-name">{message.sender_name}</span><div className="message-time">{message.edited_at&&"edited · "}{time(message.created_at)}{mine&&message.receipts&&(message.receipts.read===message.receipts.total&&message.receipts.total>0?<span className="read" title="Read by all recipients"><CheckCheck size={15}/></span>:message.receipts.delivered>0?<span title={message.receipts.delivered+" delivered; "+message.receipts.read+" read"}><CheckCheck size={15}/></span>:<Check size={15}/>)}</div></div><div className={"bubble "+(mine?"own":"")}>
+  return <div className={"message-row "+(mine?"mine":"")}><div className="bubble-wrap"><div className={"bubble "+(mine?"own":"")}><div className="message-meta"><span className="sender-name">{mine?"You":message.sender_name||"Unknown sender"}</span><span aria-hidden="true">·</span><div className="message-time">{message.edited_at&&"edited · "}{time(message.created_at)}{mine&&message.receipts&&(message.receipts.read===message.receipts.total&&message.receipts.total>0?<span className="read" title="Read by all recipients"><CheckCheck size={15}/> Read</span>:message.receipts.delivered>0?<span title={message.receipts.delivered+" delivered; "+message.receipts.read+" read"}><CheckCheck size={15}/></span>:<Check size={15}/>)}</div></div>
     {message.reply_to_id&&<div className="quote"><b>{reply?.sender_name||"Reply"}</b><span>{reply?<Preview message={reply} privateKey={privateKey} uid={me.id}/>:"Earlier message"}</span></div>}
     {message.deleted_at?<i className="muted">Message deleted</i>:message.kind==="legacy"?<><span className="legacy-tag">Imported · unencrypted</span><p>{message.content}</p></>:loading?<span className="muted">Decrypting…</span>:error?<span className="decrypt-error" title={error}><Lock size={14}/> Unable to decrypt</span>:<>{payload?.text&&<p>{payload.text}</p>}{payload?.file&&<button className="attachment" disabled={downloading} onClick={download}><File size={23}/><span><b>{payload.file.name}</b><small>{Math.ceil(payload.file.size/1024)} KB · Encrypted file</small></span><Download size={18}/></button>}{downloadError&&<p className="error">{downloadError}</p>}</>}
 
@@ -177,7 +187,11 @@ function SettingsPanel({me,theme,onTheme,onClose,onMe,onLock,onLogout}:{me:Me;th
     <div className="section-label">Encryption identity</div><Identity user={me}/><p className="muted small">Compare fingerprints with your contacts out of band. Your encryption passphrase is required on every device. Keep a safe copy; there is no recovery.</p>
     {error&&<p className="error">{error}</p>}{status&&<p className="success">{status}</p>}<div className="inline-form"><button className="secondary" onClick={onLock}><Lock size={16}/> Lock messages</button><button className="danger" onClick={onLogout}><LogOut size={16}/> Sign out</button></div><details className="danger-zone"><summary className="danger-text">Delete account</summary><p className="muted small">Transfer ownership or delete your groups first. This cannot be undone.</p><form className="form" onSubmit={deleteAccount}><label>Confirm login password<input type="password" autoComplete="current-password" value={deletePassword} required onChange={e=>setDeletePassword(e.target.value)}/></label><button className="danger" disabled={busy||!deletePassword}>Delete my account</button></form></details></Modal>
 }
-function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRefresh}:{chat:ChatDetail;me:Me;privateKey:PrivateKey;typingUsers:number[];onTyping:()=>void;onBack:()=>void;onInfo:(section?:"add"|"leave")=>void;onRefresh:()=>void}){
+function DateDivider({timestamp}:{timestamp:string}){
+  const day=dayParts(timestamp);
+  return <div className="date-divider"><span className="date-number" aria-hidden="true">{day.number}.</span><time dateTime={timestamp}>{day.label} <span className="date-day">— {day.day}</span></time><span className="date-rule" aria-hidden="true"/></div>
+}
+function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRefresh,onArchive,archived}:{chat:ChatDetail;me:Me;privateKey:PrivateKey;typingUsers:number[];onTyping:()=>void;onBack:()=>void;onInfo:(section?:"add"|"leave")=>void;onRefresh:()=>void;onArchive:()=>void;archived:boolean}){
   const qc=useQueryClient();
   const [draft,setDraft]=useState(""),[file,setFile]=useState<File|null>(null),[reply,setReply]=useState<Message|null>(null),[edit,setEdit]=useState<{message:Message;payload:Payload}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[atBottom,setAtBottom]=useState(true),[emojiOpen,setEmojiOpen]=useState(false);
   const scrollRef=useRef<HTMLDivElement>(null),inputRef=useRef<HTMLTextAreaElement>(null),fileRef=useRef<HTMLInputElement>(null),lastReceipt=useRef(""),lastTyping=useRef(0),sendId=useRef<string|null>(null);
@@ -237,11 +251,11 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
   const names=typingUsers.map(id=>chat.members.find(m=>m.id===id)?.display_name).filter(Boolean);
   return <section className="chat-pane">
     <header className="chat-header">
-      <div className="mobile-back"><IconButton label="Back to chats" onClick={onBack}><ArrowLeft size={22}/></IconButton></div>
+      <div className="chat-back"><IconButton label="Back to chats" onClick={onBack}><ArrowLeft size={22}/></IconButton></div>
       <button className="chat-heading" onClick={()=>onInfo()}>
-        <span><b>{chat.name}</b><small title={chat.kind==="group"?chat.members.map(m=>m.display_name).join(", "):undefined}>{names.length?names.join(", ")+" typing…":chat.kind==="group"?chat.members.map(m=>m.display_name).join(", "):chat.peer?.online?"Online":chat.peer?.last_seen?"Last seen "+date(chat.peer.last_seen)+" · "+time(chat.peer.last_seen):"Private conversation"}</small></span>
+        <span><span className="chat-title"><b>{chat.name}</b>{chat.kind==="group"&&<span className="member-count" aria-label={chat.member_count+" members"}> ({String(chat.member_count).padStart(2,"0")})</span>}</span><small title={chat.kind==="group"?chat.members.map(m=>m.display_name).join(", "):undefined}>{names.length?names.join(", ")+" typing…":chat.kind==="group"?chat.members.map(m=>m.display_name).join(", "):chat.peer?.online?"Online":chat.peer?.last_seen?"Last seen "+date(chat.peer.last_seen)+" · "+time(chat.peer.last_seen):"Private conversation"}</small></span>
       </button>
-      <div className="chat-header-actions">
+      <div className="chat-header-actions"><button className="archive-action" onClick={onArchive}>{archived?"Unarchive":"Archive"}</button>
         {chat.kind==="group"&&chat.role!=="owner"&&<button className="leave-group" onClick={()=>onInfo("leave")}>Leave Group</button>}
         {chat.kind==="group"&&(chat.role==="owner"||chat.role==="admin")&&<button className="add-member" onClick={()=>onInfo("add")}>Add Member</button>}
         <IconButton label="Chat details" onClick={()=>onInfo()}><Ellipsis size={22}/></IconButton>
@@ -252,7 +266,7 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
         <div className="history-top">{history.hasNextPage&&<button className="text-button" onClick={older} disabled={history.isFetchingNextPage}>{history.isFetchingNextPage?"Loading…":"Load older messages"}</button>}<span className="note encryption-note"><Lock size={14}/> Messages are encrypted on your device. Verify contact fingerprints for identity assurance.</span>{chat.kind==="group"&&<span className="muted small">Your visible history starts when you joined.</span>}</div>
         {history.isLoading&&<p className="muted center">Loading messages…</p>}{history.isError&&<p className="error center">{errorText(history.error)} <button className="text-button" onClick={()=>history.refetch()}>Retry</button></p>}
         {!history.isLoading&&!messages.length&&<p className="muted empty-chat">No messages yet</p>}
-        {messages.map((m,i)=><div key={m.id}>{(i===0||date(messages[i-1].created_at)!==date(m.created_at))&&<div className="date-divider"><span>{date(m.created_at)}</span></div>}<MessageBubble message={m} me={me} privateKey={privateKey} reply={messages.find(x=>x.id===m.reply_to_id)} chatRevision={chat.revision} onReply={()=>{setReply(m);setEdit(null);inputRef.current?.focus()}} onEdit={p=>{setEdit({message:m,payload:p});setReply(null);setFile(null);setDraft(p.text);inputRef.current?.focus()}} onDelete={()=>{if(window.confirm("Delete this message for everyone?"))messageAction(String(m.id),"DELETE")}} onReact={(emoji,active)=>messageAction(m.id+"/reaction","PUT",{emoji,active})}/></div>)}
+        {messages.map((m,i)=><div key={m.id}>{(i===0||date(messages[i-1].created_at)!==date(m.created_at))&&<DateDivider timestamp={m.created_at}/>}<MessageBubble message={m} me={me} privateKey={privateKey} reply={messages.find(x=>x.id===m.reply_to_id)} chatRevision={chat.revision} onReply={()=>{setReply(m);setEdit(null);inputRef.current?.focus()}} onEdit={p=>{setEdit({message:m,payload:p});setReply(null);setFile(null);setDraft(p.text);inputRef.current?.focus()}} onDelete={()=>{if(window.confirm("Delete this message for everyone?"))messageAction(String(m.id),"DELETE")}} onReact={(emoji,active)=>messageAction(m.id+"/reaction","PUT",{emoji,active})}/></div>)}
         {names.length>0&&<div className="typing-indicator"><i/><i/><i/><span>{names.join(", ")} typing</span></div>}
       </div>
     </div>
@@ -263,21 +277,21 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
       {file&&<div className="composer-context"><File size={18}/><div><b>{file.name}</b><small>{Math.ceil(file.size/1024)} KB</small></div><IconButton label="Remove file" onClick={()=>{setFile(null);sendId.current=null}}><X size={17}/></IconButton></div>}
       <form className="composer" onSubmit={e=>{e.preventDefault();send()}}>
         <input ref={fileRef} type="file" hidden onChange={e=>{const f=e.target.files?.[0];if(f){if(f.size>8*1024*1024)setError("Files must be 8 MB or smaller.");else{setFile(f);sendId.current=null}}e.target.value=""}}/>
-        <IconButton label="Attach file" disabled={!!edit||busy} onClick={()=>fileRef.current?.click()}><Paperclip size={21}/></IconButton>
+        <button type="button" className="attach-btn" aria-label="Attach file" disabled={!!edit||busy} onClick={()=>fileRef.current?.click()}><span>[ +</span><span className="file-label"> FILE</span><span> ]</span></button>
         <div className="emoji-container"><IconButton label="Insert emoji" onClick={()=>setEmojiOpen(!emojiOpen)}><Smile size={21}/></IconButton>{emojiOpen&&<div className="emoji-picker">{["😀","😂","❤️","👍","🎉","👋","🤔","🙌","😢","😎","🔥","🙏"].map(e=><button type="button" key={e} onClick={()=>{changeDraft(draft+e);setEmojiOpen(false);inputRef.current?.focus()}}>{e}</button>)}</div>}</div>
         <textarea ref={inputRef} aria-label="Message" value={draft} maxLength={20000} rows={1} placeholder="Type your message..." disabled={busy} onChange={e=>changeDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
-        <button className="send-btn" aria-label={edit?"Save edit":"Send message"} disabled={busy||(!draft.trim()&&!file&&!edit?.payload.file)}>{busy?<span className="spinner"/>:edit?<><Check size={16}/> Save</>:"Send"}</button>
+        <button className="send-btn" aria-label={edit?"Save edit":"Send message"} disabled={busy||(!draft.trim()&&!file&&!edit?.payload.file)}>{busy?<span className="spinner"/>:edit?<><Check size={16}/> Save</>:<>Send <ArrowRight aria-hidden="true" size={18}/></>}</button>
       </form><div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
     </div>
   </section>
 }
 function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;privateKey:PrivateKey;theme:string;onTheme:(value:string)=>void;onMe:(me:Me)=>void;onLock:()=>void;onLogout:()=>void}){
   const qc=useQueryClient();
-  const [selected,setSelected]=useState<number|null>(null),[search,setSearch]=useState(""),[filter,setFilter]=useState("all"),[modal,setModal]=useState<"direct"|"group"|"settings"|"info"|"add"|"leave"|null>(null),[showMenu,setShowMenu]=useState(false),[typing,setTyping]=useState<Record<number,Record<number,number>>>({}),[now,setNow]=useState(Date.now()),[showMobile,setShowMobile]=useState(false);
+  const [selected,setSelected]=useState<number|null>(null),[search,setSearch]=useState(""),[filter,setFilter]=useState("all"),[modal,setModal]=useState<"direct"|"group"|"settings"|"info"|"add"|"leave"|null>(null),[showMenu,setShowMenu]=useState(false),[typing,setTyping]=useState<Record<number,Record<number,number>>>({}),[now,setNow]=useState(Date.now()),[view,setView]=useState<InboxView>("chats"),[archived,setArchived]=useState(()=>readArchive(me.id)),[archiveError,setArchiveError]=useState("");
   const chats=useQuery({queryKey:["chats"],queryFn:()=>api<Chat[]>("/chats"),refetchInterval:30000});
   const detail=useQuery({queryKey:["chat",selected],queryFn:()=>api<ChatDetail>("/chats/"+selected),enabled:selected!==null,refetchInterval:30000});
   const refresh=(id:number|null=selected)=>{qc.invalidateQueries({queryKey:["chats"]});if(id!==null){qc.invalidateQueries({queryKey:["chat",id]});qc.invalidateQueries({queryKey:["messages",id]})}};
-  const remove=(id:number)=>{qc.removeQueries({queryKey:["chat",id]});qc.removeQueries({queryKey:["messages",id]});qc.setQueryData<Chat[]>(["chats"],old=>old?.filter(c=>c.id!==id));if(selected===id){setSelected(null);setShowMobile(false);setModal(null)}qc.invalidateQueries({queryKey:["chats"]})};
+  const remove=(id:number)=>{qc.removeQueries({queryKey:["chat",id]});qc.removeQueries({queryKey:["messages",id]});qc.setQueryData<Chat[]>(["chats"],old=>old?.filter(c=>c.id!==id));if(selected===id){setSelected(null);setModal(null)}qc.invalidateQueries({queryKey:["chats"]})};
   function onEvent(event:Event){
     const id=event.chat_id;
     if(event.type==="typing"&&id&&event.user_id){setTyping(old=>({...old,[id]:{...old[id],[event.user_id!]:Date.now()+3500}}));return}
@@ -290,8 +304,26 @@ function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;pri
   const realtime=useRealtime(true,onEvent,()=>refresh());
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
   useEffect(()=>{if(detail.error instanceof ApiError&&detail.error.status===404&&selected!==null)remove(selected);if(chats.error instanceof ApiError&&chats.error.status===401)onLogout()},[detail.error,chats.error,selected]);
-  const filterChats=(chats.data||[]).filter(c=>c.name.toLowerCase().includes(search.toLowerCase())&&(filter==="all"||filter==="unread"&&c.unread>0||filter==="groups"&&c.kind==="group"));
-  function select(id:number){setSelected(id);setShowMobile(true);setModal(null)}
+  const allChats=chats.data||[];
+  const inbox=inboxChats(allChats,archived,"chats");
+  const contacts=inboxChats(allChats,archived,"contacts");
+  const unread=unreadCount(inbox);
+  const filtered=inboxChats(allChats,archived,view,search,filter);
+  const sectionNumber=view==="archive"?"02":view==="contacts"?"03":"01";
+  const sectionTitle=view==="archive"?"Archive":view==="contacts"?"Contacts":"Chats";
+  function navigate(next:InboxView){setView(next);setSelected(null);setModal(null);setSearch("");setFilter("all");setArchiveError("")}
+  function select(id:number){setSelected(id);setModal(null);setArchiveError("")}
+  function toggleArchive(id:number){
+    try {
+      const current=readArchive(me.id);
+      const next=current.includes(id)?current.filter(x=>x!==id):[...current,id];
+      writeArchive(me.id,next);setArchived(next);setArchiveError("");setSelected(null);
+    } catch {setArchiveError("Could not save your archive on this device.")}
+  }
+  useEffect(()=>{
+    function synchronize(event:StorageEvent){if(event.key===archiveKey(me.id)||event.key===null)setArchived(readArchive(me.id))}
+    window.addEventListener("storage",synchronize);return()=>window.removeEventListener("storage",synchronize)
+  },[me.id])
   const typingUsers=Object.entries(typing[selected||0]||{}).filter(([,until])=>until>now).map(([id])=>Number(id));
   const accountMenu=useRef<HTMLDivElement>(null);
   useEffect(()=>{
@@ -301,11 +333,14 @@ function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;pri
     document.addEventListener("mousedown",closeOutside);document.addEventListener("keydown",escape);
     return()=>{document.removeEventListener("mousedown",closeOutside);document.removeEventListener("keydown",escape)};
   },[showMenu]);
-  return <div className={"app-shell "+(showMobile?"mobile-chat-open":"")}>
+  const nav=<>{(["chats","archive","contacts"] as const).map((next,i)=><button key={next} aria-label={next[0].toUpperCase()+next.slice(1)} aria-current={view===next?"page":undefined} className={view===next?"active":""} onClick={()=>navigate(next)}><span className="nav-number" aria-hidden="true">0{i+1} // </span>{next}{next==="chats"&&<span className="nav-count"> [{unread}]</span>}</button>)}<button aria-label="Settings" onClick={()=>setModal("settings")}><span className="nav-number" aria-hidden="true">04 // </span>Settings</button></>;
+  return <div className={"app-shell "+(selected!==null?"thread-open":"")}>
     <header className="app-header">
-      <h1>Chat Application</h1>
+      <div className="breadcrumb"><h1>Chat Application</h1><span> // {sectionNumber} // </span><span>{selected!==null?sectionTitle:view==="chats"?"Overview":sectionTitle}</span></div>
+      {selected===null&&view==="chats"&&<span className="header-unread">Inbox — {unread} unread</span>}
+      <ThemeButton theme={theme} onTheme={onTheme}/>
       <div className="account-menu" ref={accountMenu}>
-        <button className="menu-toggle" aria-label="Menu" aria-expanded={showMenu} onClick={()=>setShowMenu(!showMenu)}><Menu size={24}/></button>
+        <button className="menu-toggle" aria-label="Menu" aria-expanded={showMenu} onClick={()=>setShowMenu(!showMenu)}><Menu size={22}/></button>
         {showMenu&&<div className="account-dropdown">
           <p>{me.display_name}</p><hr/>
           <button onClick={()=>{setShowMenu(false);setModal("settings")}}>Settings</button>
@@ -314,26 +349,41 @@ function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;pri
       </div>
     </header>
     <aside className="sidebar">
-      <header className="sidebar-header"><h2>Chats</h2></header>
-      <div className="sidebar-controls"><div className="search"><Search size={16}/><input aria-label="Search conversations" placeholder="Search chats" value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<IconButton label="Clear search" onClick={()=>setSearch("")}><X size={15}/></IconButton>}</div>
-      <div className="filter-tabs">{["all","unread","groups"].map(f=><button key={f} onClick={()=>setFilter(f)} className={filter===f?"active":""}>{f[0].toUpperCase()+f.slice(1)}</button>)}</div></div>
-      <div className="chat-list">
-        {chats.isLoading&&<p className="muted center">Loading conversations…</p>}{chats.isError&&<p className="error center">{errorText(chats.error)}</p>}
-        {filterChats.map(c=><button className={"chat-list-item "+(selected===c.id?"active":"")} aria-current={selected===c.id?"true":undefined} key={c.id} onClick={()=>select(c.id)}>
-          <span className="chat-list-copy"><span><b>{c.name}</b>{c.unread>0&&<i className="unread-count" aria-label={c.unread+" unread messages"}>{Math.min(99,c.unread)}</i>}</span>
-          <span className="chat-preview"><span>{c.last_message?.sender_id===me.id?"You: ":""}<Preview message={c.last_message} privateKey={privateKey} uid={me.id}/></span></span></span>
-        </button>)}
-        {!chats.isLoading&&!filterChats.length&&<p className="sidebar-empty">{search?"No matching conversations":"No conversations yet"}</p>}
+      <div className="section-number" aria-hidden="true">{sectionNumber}</div>
+      <nav className="desktop-nav" aria-label="Main navigation">{nav}</nav>
+      <div className="sidebar-people">
+        <h2>{selected!==null?"Participants":"Contacts"}</h2>
+        {(selected!==null?(detail.data?.members||[]).map(u=>({user:u,id:null})) : contacts.map(c=>({user:c.peer!,id:c.id}))).map(({user,id})=><div key={user.id} className="sidebar-person">{id!==null?<button onClick={()=>select(id)}><span className="initial-box">{initials(user.display_name)}</span><span>{user.display_name}</span></button>:<><span className="initial-box">{user.id===me.id?"YOU":initials(user.display_name)}</span><span>{user.id===me.id?"You":user.display_name}</span></>}</div>)}
+        {selected===null&&!contacts.length&&<p className="muted small">No direct contacts yet</p>}
       </div>
-      <div className="sidebar-actions">
-        <button className="new-chat" onClick={()=>setModal("direct")}>New Chat</button>
-        <button className="new-group" onClick={()=>setModal("group")}>New Group</button>
-      </div>
-      <footer className="connection"><i className={realtime.connected?"connected":""}/>{realtime.connected?"Connected":"Reconnecting…"}<span><Shield size={13}/> Private</span></footer>
+      <div className="sidebar-account"><span className="initial-box">{initials(me.display_name)}</span><span>{me.display_name}</span></div>
     </aside>
-    {selected&&detail.data?<ChatWindow key={selected} chat={detail.data} me={me} privateKey={privateKey} typingUsers={typingUsers} onTyping={()=>realtime.typing(selected)} onBack={()=>setShowMobile(false)} onInfo={section=>setModal(section||"info")} onRefresh={()=>refresh(selected)}/>:<main className="chat-pane empty-pane">
-      {selected&&<div className="mobile-back empty-back"><IconButton label="Back to chats" onClick={()=>setShowMobile(false)}><ArrowLeft size={22}/></IconButton></div>}
-      <p className="muted">{selected&&detail.isLoading?"Opening conversation…":selected&&detail.isError?errorText(detail.error):"Select a chat to start messaging"}</p></main>}
+    {selected!==null&&detail.data?<ChatWindow key={selected} chat={detail.data} me={me} privateKey={privateKey} typingUsers={typingUsers} onTyping={()=>realtime.typing(selected)} onBack={()=>setSelected(null)} onInfo={section=>setModal(section||"info")} onRefresh={()=>refresh(selected)} onArchive={()=>toggleArchive(selected)} archived={archived.includes(selected)}/>:selected!==null?<main className="chat-pane empty-pane">
+      <IconButton label="Back to chats" onClick={()=>setSelected(null)}><ArrowLeft size={22}/></IconButton><p role="status">{detail.isLoading?"Opening conversation…":detail.isError?errorText(detail.error):"Opening conversation…"}</p></main>:
+      <main className="overview">
+        <section className="overview-list">
+          <div className="overview-tools"><h2>{sectionTitle}</h2>
+            <div className="search"><Search size={16}/><input aria-label="Search conversations" placeholder={view==="contacts"?"Search contacts…":"Search chats…"} value={search} onChange={e=>setSearch(e.target.value)}/>{search&&<IconButton label="Clear search" onClick={()=>setSearch("")}><X size={15}/></IconButton>}</div>
+            {view!=="contacts"&&<div className="filter-tabs" aria-label="Filter conversations">{["all","unread","groups"].map(f=><button key={f} onClick={()=>setFilter(f)} aria-pressed={filter===f} className={filter===f?"active":""}>{f[0].toUpperCase()+f.slice(1)}</button>)}</div>}
+          </div>
+          {view==="archive"&&<p className="archive-note">Archived on this device. New messages stay in the archive.</p>}
+          <div className="chat-list">
+            {chats.isLoading&&<p className="muted center">Loading conversations…</p>}{chats.isError&&<p className="error center">{errorText(chats.error)}</p>}
+            {filtered.map((c,i)=><button className="chat-list-item" key={c.id} onClick={()=>select(c.id)}>
+              <span className="chat-list-copy"><span className="list-title"><span className="list-name"><span className="list-index" aria-hidden="true">{String(i+1).padStart(2,"0")} // </span><b>{c.name}</b></span>{view!=="contacts"&&c.last_message&&<time dateTime={c.last_message.created_at}>{new Date(c.last_message.created_at).toDateString()===new Date().toDateString()?time(c.last_message.created_at):date(c.last_message.created_at)}</time>}</span>
+              <span className="chat-preview"><span>{view==="contacts"?"@"+c.peer?.username:<>{c.last_message?.sender_id===me.id?"You: ":c.last_message?.sender_name?c.last_message.sender_name+": ":""}<Preview message={c.last_message} privateKey={privateKey} uid={me.id}/></>}</span>{view!=="contacts"&&c.unread>0&&<i className="unread-count" aria-label={c.unread+" unread messages"}>[{String(c.unread).padStart(2,"0")}]</i>}</span></span>
+            </button>)}
+            {!chats.isLoading&&!chats.isError&&!filtered.length&&<p className="sidebar-empty">{search||filter!=="all"?"No matching conversations":view==="archive"?"No archived conversations":view==="contacts"?"No direct contacts yet":"No conversations yet"}</p>}
+          </div>
+        </section>
+        <section className="overview-summary" aria-label="Inbox summary">
+          <div className="summary-body"><div className="unread-display" style={{"--digits":Math.max(2,String(unread).length)} as React.CSSProperties} aria-hidden="true">{String(unread).padStart(2,"0")}</div><div className="summary-copy"><h2>{unread} unread {unread===1?"message":"messages"}</h2><p>{inbox.filter(c=>c.kind==="group").length} group chats · {contacts.length} direct contacts</p></div></div>
+          <div className="sidebar-actions"><button className="new-chat" onClick={()=>setModal("direct")}>New Chat <ArrowRight size={18} aria-hidden="true"/></button><button className="new-group" onClick={()=>setModal("group")}>New Group <Plus size={18} aria-hidden="true"/></button></div>
+          <footer className="connection"><i className={realtime.connected?"connected":""}/>{realtime.connected?"Connected":"Reconnecting…"}<span><Shield size={13}/> Private</span></footer>
+        </section>
+        <nav className="mobile-nav" aria-label="Main navigation">{nav}</nav>
+      </main>}
+    {archiveError&&<div className="archive-error error" role="alert">{archiveError}<IconButton label="Dismiss error" onClick={()=>setArchiveError("")}><X size={15}/></IconButton></div>}
     {(modal==="direct"||modal==="group")&&<NewChat kind={modal} onClose={()=>setModal(null)} onCreated={id=>{refresh(id);select(id)}}/>}
     {modal==="settings"&&<SettingsPanel me={me} theme={theme} onTheme={onTheme} onClose={()=>setModal(null)} onMe={onMe} onLock={onLock} onLogout={onLogout}/>}
     {(modal==="info"||modal==="add"||modal==="leave")&&detail.data&&<ChatInfo chat={detail.data} me={me} focusSection={modal==="add"||modal==="leave"?modal:undefined} onClose={()=>setModal(null)} onChanged={()=>refresh()} onRemoved={()=>remove(detail.data!.id)}/>}
@@ -343,7 +393,7 @@ export default function App(){
   const qc=useQueryClient();
   const [privateKey,setPrivateKey]=useState<PrivateKey|null>(null),[theme,setTheme]=useState(localStorage.getItem("chat.classic.theme")==="dark"?"dark":"light");
   const session=useQuery({queryKey:["me"],queryFn:()=>api<Me>("/me"),retry:false,refetchOnWindowFocus:false});
-  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem("chat.classic.theme",theme)},[theme]);
+  useEffect(()=>{document.documentElement.dataset.theme=theme;document.querySelector('meta[name="theme-color"]')?.setAttribute("content",theme==="dark"?"#080808":"#ffffff");localStorage.setItem("chat.classic.theme",theme)},[theme]);
   function save(me:Me){qc.setQueryData(["me"],me)}
   async function logout(){
     try{
@@ -355,7 +405,7 @@ export default function App(){
   if(session.isLoading)return <div className="auth-page center"><p>Loading Chat Application…</p></div>;
   if(session.isError&&!(session.error instanceof ApiError&&session.error.status===401))return <div className="auth-page center"><p className="error">{errorText(session.error)}</p><button className="secondary" onClick={()=>session.refetch()}>Retry</button></div>;
   const me=session.data;
-  if(!me)return <Auth onSuccess={save}/>;
-  if(!privateKey)return <KeyGate me={me} onMe={save} onUnlocked={setPrivateKey} onLogout={logout}/>;
+  if(!me)return <Auth onSuccess={save} theme={theme} onTheme={setTheme}/>;
+  if(!privateKey)return <KeyGate theme={theme} onTheme={setTheme} me={me} onMe={save} onUnlocked={setPrivateKey} onLogout={logout}/>;
   return <Messenger key={me.id} me={me} privateKey={privateKey} theme={theme} onTheme={setTheme} onMe={save} onLock={()=>{setPrivateKey(null);qc.removeQueries({queryKey:["messages"]});qc.removeQueries({queryKey:["chats"]});qc.removeQueries({queryKey:["chat"]})}} onLogout={logout}/>;
 }
