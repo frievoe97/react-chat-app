@@ -95,36 +95,28 @@ with sync_playwright() as pw:
     row(charlie,"Edited after removal").get_by_role("button",name="👍",exact=True).click()
     expect(row(alice,"Edited after removal").get_by_role("button",name="👍 1")).to_be_visible(timeout=15000)
     row(charlie,"Edited after removal").get_by_role("button",name="Message actions").click()
+    row(charlie,"Edited after removal").get_by_role("button",name="❤️",exact=True).click()
+    expect(row(alice,"Edited after removal").get_by_role("button",name="❤️ 1")).to_be_visible(timeout=15000)
+    expect(row(alice,"Edited after removal").get_by_role("button",name="👍 1")).to_have_count(0)
+    row(charlie,"Edited after removal").get_by_role("button",name="Message actions").click()
     row(charlie,"Edited after removal").get_by_role("button",name="Reply",exact=True).click()
     charlie.get_by_label("Message",exact=True).fill("A confidential reply")
     charlie.get_by_role("button",name="Send message",exact=True).click()
     expect(row(alice,"A confidential reply")).to_be_visible(timeout=15000)
     expect(row(alice,"A confidential reply").locator(".quote")).to_contain_text("Edited after removal")
 
-    file_bytes=b"test attachment\x00\xff"
-    alice.locator('input[type="file"]').set_input_files({"name":"smoke.bin","mimeType":"application/octet-stream","buffer":file_bytes})
-    alice.get_by_label("Message",exact=True).fill("Encrypted attachment")
-    alice.get_by_role("button",name="Send message",exact=True).click()
-    expect(row(charlie,"Encrypted attachment").get_by_role("button",name="smoke.bin",exact=False)).to_be_visible(timeout=15000)
-    with charlie.expect_download() as downloaded:
-        row(charlie,"Encrypted attachment").get_by_role("button",name="smoke.bin",exact=False).click()
-    assert downloaded.value.suggested_filename=="smoke.bin"
-    assert downloaded.value.path().read_bytes()==file_bytes
+    expect(alice.get_by_role("button",name="Attach file")).to_have_count(0)
     # Inspect server responses as the logged-in sender: no plaintext payload.
     groups=alice.request.get("/api/chats").json()
     cid=next(c["id"] for c in groups if c["name"]=="Demo group")
     history=alice.request.get(f"/api/chats/{cid}/messages").json()["messages"]
     encrypted=[m for m in history if m["kind"]=="encrypted" and not m["deleted_at"]]
     assert all(m["content"].startswith("-----BEGIN PGP MESSAGE-----") for m in encrypted)
-    assert "Encrypted attachment" not in str(history) and "A confidential reply" not in str(history)
-    mid=next(m["id"] for m in encrypted if m["has_attachment"])
-    assert alice.request.get(f"/api/chats/{cid}/messages/{mid}/attachment").body()!=file_bytes
-    assert bob.request.get(f"/api/chats/{cid}/messages/{mid}/attachment").status==404
-    row(alice,"Encrypted attachment").get_by_role("button",name="Message actions").click()
-    alice.once("dialog",lambda d:d.accept())
-    row(alice,"Encrypted attachment").get_by_role("button",name="Delete",exact=True).click()
-    expect(charlie.get_by_text("Message deleted",exact=True).last).to_be_visible(timeout=15000)
-    assert charlie.request.get(f"/api/chats/{cid}/messages/{mid}/attachment").status==404
+    assert "A confidential reply" not in str(history)
+    row(charlie,"A confidential reply").get_by_role("button",name="Message actions").click()
+    charlie.once("dialog",lambda d:d.accept())
+    row(charlie,"A confidential reply").get_by_role("button",name="Delete",exact=True).click()
+    expect(alice.get_by_text("Message deleted",exact=True).last).to_be_visible(timeout=15000)
 
     # Rejoin must reset history in the real client, too.
     alice.get_by_role("button",name="Chat details").click()
@@ -151,7 +143,7 @@ with sync_playwright() as pw:
     expect(charlie.get_by_role("heading",name="Chats",exact=True)).to_be_visible(timeout=15000)
     charlie.locator(".chat-list-item").filter(has_text="Demo group").click()
     expect(row(charlie,"Welcome back Bob")).to_be_visible(timeout=15000)
-    print("Encrypted edit, reaction, reply, file download/delete, rejoin and reload passed",flush=True)
+    print("Encrypted edit, reaction, reply, message deletion, rejoin and reload passed",flush=True)
 
     if os.getenv("SCREENSHOT_DIR"):
         directory=Path(os.environ["SCREENSHOT_DIR"])
@@ -248,7 +240,17 @@ with sync_playwright() as pw:
     expect(charlie.locator("html")).to_have_attribute("data-theme","light")
     assert charlie.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-    charlie.get_by_role("button",name="Sign out").click()
+    charlie.get_by_role("button",name="Close",exact=True).click()
+    charlie.clock.install()
+    charlie.reload()
+    charlie.get_by_label("Encryption passphrase").fill(encryption_passphrase)
+    charlie.get_by_role("button",name="Unlock messages").click()
+    expect(charlie.get_by_role("heading",name="Chats",exact=True)).to_be_visible(timeout=15000)
+    charlie.clock.fast_forward(15 * 60 * 1000)
+    expect(charlie.get_by_role("heading",name="Unlock your messages")).to_be_visible()
+    expect(charlie.get_by_text("@charlie",exact=True)).to_be_visible()
+    assert charlie.request.get("/api/me").ok
+    charlie.get_by_role("button",name="Switch account").click()
     expect(charlie.get_by_role("heading",name="Login")).to_be_visible(timeout=15000)
     assert charlie.request.get("/api/me").status==401
     print("Ownership transfer, leave, delete, mobile direct chat and logout passed",flush=True)

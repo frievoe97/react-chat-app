@@ -87,7 +87,6 @@ def serialize_message(db, msg, member, active_members):
         "sender_id": msg.sender_id, "sender_name": sender.display_name if sender else None,
         "sender_public_key": sender.public_key if sender else None,
         "kind": msg.kind, "content": msg.content if not msg.deleted_at else "",
-        "has_attachment": msg.has_attachment and not msg.deleted_at,
         "reply_to_id": msg.reply_to_id if msg.reply_to_id and msg.reply_to_id > member.joined_after_id else None,
         "revision": msg.revision, "created_at": utc(msg.created_at),
         "edited_at": utc(msg.edited_at), "deleted_at": utc(msg.deleted_at), "reactions": reactions,

@@ -1,14 +1,11 @@
 from fixtures_data import TEST_LOGIN_PASSWORD
 from fastapi.testclient import TestClient
 from main import app
-import base64
 
 # Ciphertext placeholders test authorization and server envelope handling only.
 # OpenPGP encryption/decryption is tested separately in the frontend.
-def send(client, cid, revision, client_id="message-123", attachment=False, reply=None):
+def send(client, cid, revision, client_id="message-123", reply=None):
     data = {"client_id":client_id, "revision":revision, "ciphertext":"-----BEGIN PGP MESSAGE-----\n"+"x"*150+"\n-----END PGP MESSAGE-----", "reply_to_id":reply}
-    if attachment:
-        data["attachment"] = base64.b64encode(b"ciphertext").decode()
     return client.post(f"/api/chats/{cid}/messages",json=data)
 
 def group(client, member_ids):
@@ -19,26 +16,22 @@ def group(client, member_ids):
 def test_membership_history_and_permissions(accounts):
     (alice,bob,charlie,david),(a,b,c,d)=accounts
     cid=group(alice,[b])
-    old=send(alice,cid,1,attachment=True).json()["id"]
+    old=send(alice,cid,1).json()["id"]
     assert charlie.get(f"/api/chats/{cid}").status_code == 404
     assert charlie.get(f"/api/chats/{cid}/messages").status_code == 404
-    assert charlie.get(f"/api/chats/{cid}/messages/{old}/attachment").status_code == 404
     assert charlie.get("/api/chats").json() == []
     assert charlie.post(f"/api/chats/{cid}/members",json={"user_id":c}).status_code == 404
     assert bob.post(f"/api/chats/{cid}/members",json={"user_id":c}).status_code == 403
     assert alice.post(f"/api/chats/{cid}/members",json={"user_id":c}).status_code == 200
     assert send(alice,cid,1,"message-stale").status_code == 409
     assert send(charlie,cid,2,"bad-reply-id",reply=old).status_code == 404
-    second=send(alice,cid,2,"message-456",attachment=True).json()["id"]
+    second=send(alice,cid,2,"message-456").json()["id"]
     history=charlie.get(f"/api/chats/{cid}/messages").json()["messages"]
     assert old not in [m["id"] for m in history]
     assert second in [m["id"] for m in history]
-    assert charlie.get(f"/api/chats/{cid}/messages/{old}/attachment").status_code == 404
-    assert charlie.get(f"/api/chats/{cid}/messages/{second}/attachment").content == b"ciphertext"
     assert alice.delete(f"/api/chats/{cid}/members/{b}").status_code == 200
     assert bob.get(f"/api/chats/{cid}/messages").status_code == 404
     assert send(bob,cid,3,"message-789").status_code == 404
-    assert bob.get(f"/api/chats/{cid}/messages/{second}/attachment").status_code == 404
     assert alice.post(f"/api/chats/{cid}/members",json={"user_id":b}).status_code == 200
     third=send(alice,cid,4,"message-999").json()["id"]
     assert [m["id"] for m in bob.get(f"/api/chats/{cid}/messages").json()["messages"] if m["kind"]=="encrypted"] == [third]

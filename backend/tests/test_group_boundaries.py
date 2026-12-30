@@ -11,7 +11,6 @@ def assert_blocked(client, cid, mid, uid):
     """No endpoint may expose or change a chat for an outsider."""
     cases = [
         ("GET", "", None), ("GET", "/messages", None),
-        ("GET", f"/messages/{mid}/attachment", None),
         ("PATCH", "", {"name":"Unauthorized"}),
         ("POST", "/members", {"user_id":uid}),
         ("PATCH", f"/members/{uid}", {"role":"admin"}),
@@ -32,7 +31,7 @@ def assert_blocked(client, cid, mid, uid):
 def test_outsider_removed_and_deleted_group_access_matrix(accounts):
     (alice,bob,charlie,david),(a,b,c,d)=accounts
     cid=group(alice,[b])
-    mid=send(alice,cid,1,attachment=True).json()["id"]
+    mid=send(alice,cid,1).json()["id"]
     assert_blocked(charlie,cid,mid,c)
     assert alice.delete(f"/api/chats/{cid}/members/{b}").status_code == 200
     assert_blocked(bob,cid,mid,b)
@@ -75,7 +74,7 @@ def test_rejoin_resets_history_and_rejects_old_message_retry(accounts):
     (alice,bob,charlie,_),(a,b,c,_)=accounts
     cid=group(alice,[b])
     path=f"/api/chats/{cid}"
-    original=send(bob,cid,1,"original-msg",attachment=True).json()["id"]
+    original=send(bob,cid,1,"original-msg").json()["id"]
     assert bob.delete(path+f"/members/{b}").status_code == 200
     missing=send(alice,cid,2,"during-absence").json()["id"]
     assert alice.post(path+"/members",json={"user_id":b}).status_code == 200
@@ -89,7 +88,6 @@ def test_rejoin_resets_history_and_rejects_old_message_retry(accounts):
     assert bob.delete(path+f"/messages/{original}").status_code == 404
     assert bob.patch(path+f"/messages/{original}",json={"revision":3,"ciphertext":cipher()}).status_code == 404
     assert bob.put(path+f"/messages/{missing}/reaction",json={"emoji":"👍","active":True}).status_code == 404
-    assert bob.get(path+f"/messages/{original}/attachment").status_code == 404
     assert bob.put(path+"/receipt",json={"message_id":missing,"read":True}).status_code == 404
 
 
@@ -136,7 +134,7 @@ def test_direct_chat_is_not_a_group_and_deleted_peer_history_remains(accounts):
     (alice,bob,charlie,_),(a,b,c,_)=accounts
     cid=alice.post("/api/chats",json={"kind":"direct","member_ids":[b]}).json()["id"]
     path=f"/api/chats/{cid}"
-    mid=send(bob,cid,1,attachment=True).json()["id"]
+    mid=send(bob,cid,1).json()["id"]
     for method,suffix,data in [
         ("PATCH","",{"name":"new"}),("POST","/members",{"user_id":c}),
         ("DELETE",f"/members/{b}",None),("PATCH",f"/members/{b}",{"role":"admin"}),
@@ -147,6 +145,6 @@ def test_direct_chat_is_not_a_group_and_deleted_peer_history_remains(accounts):
     assert alice.get(path).json()["member_count"] == 1
     assert alice.get(path).json()["name"] == "Deleted user"
     assert send(alice,cid,2,"read-only").status_code == 409
-    assert alice.get(path+f"/messages/{mid}/attachment").content == b"ciphertext"
-    assert alice.get(path+"/messages").json()["messages"][0]["sender_public_key"]
+    original = alice.get(path+"/messages").json()["messages"][0]
+    assert original["id"] == mid and original["sender_public_key"]
     assert alice.post("/api/chats",json={"kind":"direct","member_ids":[b]}).status_code == 404

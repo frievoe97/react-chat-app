@@ -1,5 +1,4 @@
 """Message integrity at the HTTP envelope, receipt and attachment boundaries."""
-import base64
 from test_groups import group, send
 from test_group_boundaries import cipher
 from sqlalchemy import select
@@ -14,7 +13,7 @@ def test_invalid_envelopes_do_not_create_messages(accounts):
     for invalid,status in [
         ({"ciphertext":"plaintext"*30},422),({"ciphertext":cipher()[:-20]},422),
         ({"client_id":"too!"},422),({"revision":0},422),({"revision":2},409),
-        ({"attachment":"not base64!!"},422),({"attachment":base64.b64encode(b"x"*(9*1024*1024+1)).decode()},413),
+        ({"attachment":"Y2lwaGVydGV4dA=="},422),
         ({"sender_id":b},422),({"reply_to_id":987654},404),
     ]:
         assert alice.post(path,json={**valid,**invalid}).status_code == status
@@ -25,11 +24,11 @@ def test_cross_chat_message_ids_cannot_be_used(accounts):
     (alice,bob,charlie,_),(a,b,c,_)=accounts
     cid=group(alice,[b])
     other=group(alice,[c])
-    mid=send(alice,other,1,attachment=True).json()["id"]
+    mid=send(alice,other,1).json()["id"]
     path=f"/api/chats/{cid}"
     assert send(alice,cid,1,"cross-reply",reply=mid).status_code==404
     for method,suffix,data in [
-        ("GET",f"/messages/{mid}/attachment",None),("DELETE",f"/messages/{mid}",None),
+        ("DELETE",f"/messages/{mid}",None),
         ("PATCH",f"/messages/{mid}",{"revision":1,"ciphertext":cipher()}),
         ("PUT",f"/messages/{mid}/reaction",{"emoji":"👍","active":True}),
         ("PUT","/receipt",{"message_id":mid,"read":True}),
@@ -55,27 +54,29 @@ def test_receipts_unread_counts_and_out_of_order_updates(accounts):
     assert all(m["receipts"] is None for m in bob.get(path+"/messages").json()["messages"])
 
 
-def test_attachment_reaction_delete_and_edit_lifecycle(accounts):
+def test_reaction_replacement_delete_and_edit_lifecycle(accounts):
     (alice,bob,_,_),(a,b,_,_)=accounts
     cid=group(alice,[b])
     path=f"/api/chats/{cid}/messages"
-    message=send(alice,cid,1,attachment=True).json()
-    mid=message["id"]
-    attachment=bob.get(f"{path}/{mid}/attachment")
-    assert attachment.content==b"ciphertext" and attachment.headers["cache-control"]=="no-store"
+    mid=send(alice,cid,1).json()["id"]
+    assert bob.get(f"{path}/{mid}/attachment").status_code==404
     for _ in range(2):
         assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"👍","active":True}).status_code==200
     assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"invalid","active":True}).status_code==422
-    assert len(alice.get(path).json()["messages"][-1]["reactions"])==1
+    assert alice.put(f"{path}/{mid}/reaction",json={"emoji":"🎉","active":True}).status_code==200
+    assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"❤️","active":True}).status_code==200
+    assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"👍","active":False}).status_code==200
+    assert {r["user_id"]:r["emoji"] for r in alice.get(path).json()["messages"][-1]["reactions"]}=={a:"🎉",b:"❤️"}
+    assert alice.put(f"{path}/{mid}/reaction",json={"emoji":"🎉","active":False}).status_code==200
     for _ in range(2):
-        assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"👍","active":False}).status_code==200
+        assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"❤️","active":False}).status_code==200
     assert alice.get(path).json()["messages"][-1]["reactions"]==[]
     assert alice.patch(f"{path}/{mid}",json={"revision":1,"ciphertext":cipher("e")}).json()["edited_at"]
     assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"❤️","active":True}).status_code==200
     for _ in range(2):
         assert alice.delete(f"{path}/{mid}").status_code==200
     result=bob.get(path).json()["messages"][-1]
-    assert result["deleted_at"] and result["content"]=="" and not result["has_attachment"] and result["reactions"]==[]
+    assert result["deleted_at"] and result["content"]=="" and result["reactions"]==[]
     assert bob.get(f"{path}/{mid}/attachment").status_code==404
     assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"👍","active":True}).status_code==409
     assert alice.patch(f"{path}/{mid}",json={"revision":1,"ciphertext":cipher()}).status_code==403
@@ -92,7 +93,6 @@ def test_system_messages_cannot_be_edited_deleted_or_reacted_to(accounts):
     assert alice.patch(f"{path}/{mid}",json={"revision":1,"ciphertext":cipher()}).status_code==403
     assert alice.delete(f"{path}/{mid}").status_code==403
     assert bob.put(f"{path}/{mid}/reaction",json={"emoji":"👍","active":True}).status_code==409
-    assert bob.get(f"{path}/{mid}/attachment").status_code==404
 
 
 def test_pagination_all_pages_without_duplicates(accounts):
@@ -113,13 +113,3 @@ def test_pagination_all_pages_without_duplicates(accounts):
     assert result==expected and len(set(result))==len(result)==9
     for limit in (0,101,-1):
         assert bob.get(path,params={"limit":limit}).status_code==422
-
-
-def test_exact_attachment_ciphertext_size_limit(accounts):
-    (alice,bob,_,_),(a,b,_,_)=accounts
-    cid=group(alice,[b])
-    data=b"x"*(9*1024*1024)
-    result=alice.post(f"/api/chats/{cid}/messages",json={"client_id":"size-boundary","revision":1,"ciphertext":cipher(),"attachment":base64.b64encode(data).decode()})
-    assert result.status_code==201
-    attachment=bob.get(f"/api/chats/{cid}/messages/{result.json()['id']}/attachment")
-    assert attachment.status_code==200 and attachment.content==data

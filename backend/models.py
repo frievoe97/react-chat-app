@@ -68,7 +68,7 @@ class Message(Base):
 
 class Reaction(Base):
     __tablename__ = "chat_reactions"
-    __table_args__ = (UniqueConstraint("message_id", "user_id", "emoji"),)
+    __table_args__ = (UniqueConstraint("message_id", "user_id", name="chat_reactions_message_id_user_id_key"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     message_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("chat_accounts.id"))

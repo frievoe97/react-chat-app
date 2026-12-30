@@ -41,7 +41,7 @@ def accounts():
         r = c.post("/api/auth/register", json={"username":name, "display_name":name.title(), "password":TEST_LOGIN_PASSWORD})
         assert r.status_code == 201, r.text
         user = r.json()
-        keys = {"public_key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\n" + "x"*150, "encrypted_private_key":"-----BEGIN PGP PRIVATE KEY BLOCK-----\n"+"x"*150}
+        keys = {"account_id":user["id"], "public_key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\n" + "x"*150, "encrypted_private_key":"-----BEGIN PGP PRIVATE KEY BLOCK-----\n"+"x"*150}
         assert c.put("/api/me/keys", json=keys).status_code == 200
         clients.append(c)
         users.append(user["id"])
