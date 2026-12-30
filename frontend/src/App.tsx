@@ -1,9 +1,9 @@
-import {useState,useEffect,useRef,FormEvent} from "react";
+import {useState,useEffect,useRef,useCallback,FormEvent} from "react";
 import {useQuery,useQueryClient,useInfiniteQuery} from "@tanstack/react-query";
-import {ArrowDown,ArrowLeft,ArrowRight,Check,CheckCheck,Copy,Download,Ellipsis,File,Lock,LogOut,Menu,Moon,Plus,Search,Shield,Smile,Sun,Trash2,Users,X} from "lucide-react";
+import {ArrowDown,ArrowLeft,ArrowRight,Check,CheckCheck,Copy,Ellipsis,Lock,LogOut,Menu,Moon,Plus,Search,Shield,Smile,Sun,Trash2,Users,X} from "lucide-react";
 import {archiveKey,readArchive,writeArchive,inboxChats,unreadCount,dayParts,type InboxView} from "./navigation";
-import {api,ApiError,errorText} from "./api";
-import {createKeys,unlockKey,PrivateKey,trustedKey,encryptPayload,decryptPayload,encryptFile,decryptFile,base64,sha256,fingerprint} from "./crypto";
+import {api,ApiError,errorText,onUnauthorized} from "./api";
+import {createKeys,unlockKey,PrivateKey,trustedKey,encryptPayload,decryptPayload,fingerprint} from "./crypto";
 import {useRealtime,Event} from "./realtime";
 import type {Me,User,Chat,ChatDetail,Member,Message,Payload,Page} from "./types";
 
@@ -45,7 +45,7 @@ function Auth({onSuccess,theme,onTheme}:{onSuccess:(me:Me)=>void;theme:string;on
     <button className="text-button auth-toggle" onClick={()=>{setRegister(!register);setError("")}}>{register?"Already have an account? Login":"Need an account? Register"}</button>
   </AuthLayout>
 }
-function KeyGate({me,onUnlocked,onMe,onLogout,theme,onTheme}:{theme:string;onTheme:(value:string)=>void;me:Me;onUnlocked:(key:PrivateKey)=>void;onMe:(me:Me)=>void;onLogout:()=>void}){
+function KeyGate({me,onUnlocked,onMe,onLogout,onSessionCheck,theme,onTheme}:{theme:string;onTheme:(value:string)=>void;me:Me;onUnlocked:(key:PrivateKey)=>void;onMe:(me:Me)=>void;onLogout:()=>void;onSessionCheck:()=>Promise<Me|null|undefined>}){
   const [pass,setPass]=useState(""),[confirm,setConfirm]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const first=!me.public_key;
   async function submit(e:FormEvent){
@@ -55,13 +55,24 @@ function KeyGate({me,onUnlocked,onMe,onLogout,theme,onTheme}:{theme:string;onThe
         if(pass.length<12 || pass!==confirm)throw new Error("Use at least 12 characters and confirm the same passphrase.");
         const keys=await createKeys(me.username,pass);
         const key=await unlockKey(keys.encrypted_private_key,pass,keys.public_key);
-        const updated=await api<Me>("/me/keys","PUT",keys);onMe(updated);onUnlocked(key);
+        const updated=await api<Me>("/me/keys","PUT",{...keys,account_id:me.id});
+        onMe(updated);
+        onUnlocked(key);
       }else{
         onUnlocked(await unlockKey(me.encrypted_private_key!,pass,me.public_key!));
       }
-    }catch(error){setError(errorText(error))}finally{setBusy(false)}
+    }catch(error){
+      if(first&&error instanceof ApiError&&error.status===409){
+        setPass("");
+        setConfirm("");
+        const current=await onSessionCheck();
+        if(current===undefined||current?.id===me.id&&!current.public_key)setError(errorText(error));
+      }else{
+        setError(errorText(error));
+      }
+    }finally{setBusy(false)}
   }
-  return <AuthLayout number="00" title="Encryption" theme={theme} onTheme={onTheme}><h1>{first?"Set up encryption":"Unlock your messages"}</h1><p className="muted">{first?"Choose a separate encryption passphrase. It protects your private key and is never sent to the server. Keep it safe: we cannot recover it for you.":"Your private key is encrypted. Unlock it locally to read or send messages."}</p><form className="form" onSubmit={submit}><label>Encryption passphrase<input type="password" autoComplete={first?"new-password":"current-password"} required value={pass} onChange={e=>setPass(e.target.value)}/></label>{first&&<label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirm} required onChange={e=>setConfirm(e.target.value)}/></label>}{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Working locally…":first?"Create encryption keys":"Unlock messages"}</button></form><button className="text-button" onClick={onLogout}>Sign out</button></AuthLayout>
+  return <AuthLayout number="00" title="Encryption" theme={theme} onTheme={onTheme}><h1>{first?"Set up encryption":"Unlock your messages"}</h1><p className="muted">Signed in as <b>@{me.username}</b></p><p className="muted">{first?"Choose a separate encryption passphrase. It protects your private key and is never sent to the server. Keep it safe: we cannot recover it for you.":"Your private key is encrypted. Unlock it locally to read or send messages."}</p><form className="form" onSubmit={submit}><label>Encryption passphrase<input type="password" autoComplete={first?"new-password":"current-password"} required value={pass} onChange={e=>setPass(e.target.value)}/></label>{first&&<label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirm} required onChange={e=>setConfirm(e.target.value)}/></label>}{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Working locally…":first?"Create encryption keys":"Unlock messages"}</button></form><button className="text-button" disabled={busy} onClick={onLogout}>Switch account</button></AuthLayout>
 }
 function useDecoded(message:Message|null,key:PrivateKey,uid:number){
   const [decoded,setDecoded]=useState<{payload:Payload|null;error:string;loading:boolean}>({payload:null,error:"",loading:!!message});
@@ -78,7 +89,7 @@ function Preview({message,privateKey,uid}:{message:Message|null;privateKey:Priva
   if(!message)return <span className="muted">No messages yet</span>;
   if(message.deleted_at)return <span className="muted">Message deleted</span>;
   if(message.kind==="system"||message.kind==="legacy")return <>{message.content}</>;
-  return <>{loading?"Encrypted message":error?"Unable to decrypt":payload?.text|| (payload?.file?"Attachment":"Message")}</>
+  return <>{loading?"Encrypted message":error?"Unable to decrypt":payload?.text||"Message"}</>
 }
 function PersonSearch({excluded,onChoose}:{excluded:number[];onChoose:(u:User)=>void}){
   const [q,setQ]=useState("");
@@ -134,29 +145,16 @@ function ChatInfo({chat,me,onClose,onChanged,onRemoved,focusSection}:{chat:ChatD
 const reactions=["👍","❤️","😂","😮","😢","🎉"];
 function MessageBubble({message,me,privateKey,onReply,onEdit,onDelete,onReact,chatRevision,reply}:{message:Message;me:Me;privateKey:PrivateKey;onReply:()=>void;onEdit:(payload:Payload)=>void;onDelete:()=>void;onReact:(emoji:string,active:boolean)=>void;chatRevision:number;reply?:Message}){
   const {payload,error,loading}=useDecoded(message,privateKey,me.id);
-  const [menu,setMenu]=useState(false),[downloadError,setDownloadError]=useState(""),[downloading,setDownloading]=useState(false);
+  const [menu,setMenu]=useState(false);
   const mine=message.sender_id===me.id;
-  async function download(){
-    if(!payload?.file)return;
-    setDownloading(true);setDownloadError("");
-    try{
-      const response=await fetch("/api/chats/"+message.chat_id+"/messages/"+message.id+"/attachment");
-      if(!response.ok)throw new Error("Attachment is no longer available.");
-      const bytes=new Uint8Array(await response.arrayBuffer());
-      if(await sha256(bytes)!==payload.file.sha256)throw new Error("Attachment integrity check failed.");
-      const clear=await decryptFile(bytes,message,privateKey,me.id);
-      const url=URL.createObjectURL(new Blob([new Uint8Array(clear)],{type:"application/octet-stream"}));
-      const link=document.createElement("a");link.href=url;link.download=payload.file.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
-    }catch(e){setDownloadError(errorText(e))}finally{setDownloading(false)}
-  }
   if(message.kind==="system")return <div className="system-msg">{message.content} <span>{time(message.created_at)}</span></div>;
   const counts=reactions.map(emoji=>({emoji,count:message.reactions.filter(r=>r.emoji===emoji).length,active:message.reactions.some(r=>r.emoji===emoji&&r.user_id===me.id)})).filter(r=>r.count);
   return <div className={"message-row "+(mine?"mine":"")}><div className="bubble-wrap"><div className={"bubble "+(mine?"own":"")}><div className="message-meta"><span className="sender-name">{mine?"You":message.sender_name||"Unknown sender"}</span><span aria-hidden="true">·</span><div className="message-time">{message.edited_at&&"edited · "}{time(message.created_at)}{mine&&message.receipts&&(message.receipts.read===message.receipts.total&&message.receipts.total>0?<span className="read" title="Read by all recipients"><CheckCheck size={15}/> Read</span>:message.receipts.delivered>0?<span title={message.receipts.delivered+" delivered; "+message.receipts.read+" read"}><CheckCheck size={15}/></span>:<Check size={15}/>)}</div></div>
     {message.reply_to_id&&<div className="quote"><b>{reply?.sender_name||"Reply"}</b><span>{reply?<Preview message={reply} privateKey={privateKey} uid={me.id}/>:"Earlier message"}</span></div>}
-    {message.deleted_at?<i className="muted">Message deleted</i>:message.kind==="legacy"?<><span className="legacy-tag">Imported · unencrypted</span><p>{message.content}</p></>:loading?<span className="muted">Decrypting…</span>:error?<span className="decrypt-error" title={error}><Lock size={14}/> Unable to decrypt</span>:<>{payload?.text&&<p>{payload.text}</p>}{payload?.file&&<button className="attachment" disabled={downloading} onClick={download}><File size={23}/><span><b>{payload.file.name}</b><small>{Math.ceil(payload.file.size/1024)} KB · Encrypted file</small></span><Download size={18}/></button>}{downloadError&&<p className="error">{downloadError}</p>}</>}
+    {message.deleted_at?<i className="muted">Message deleted</i>:message.kind==="legacy"?<><span className="legacy-tag">Imported · unencrypted</span><p>{message.content}</p></>:loading?<span className="muted">Decrypting…</span>:error?<span className="decrypt-error" title={error}><Lock size={14}/> Unable to decrypt</span>:<>{payload?.text?<p>{payload.text}</p>:payload?.file&&<i className="muted">Attachment unavailable</i>}</>}
 
-    </div>{counts.length>0&&<div className="reaction-counts">{counts.map(r=><button className={r.active?"active":""} key={r.emoji} onClick={()=>onReact(r.emoji,!r.active)}>{r.emoji} {r.count}</button>)}</div>}</div>
-    {!message.deleted_at&&<div className="bubble-actions"><IconButton label="Message actions" onClick={()=>setMenu(!menu)}><Ellipsis size={18}/></IconButton>{menu&&<div className="message-menu"><div className="emoji-list">{reactions.map(emoji=><button key={emoji} onClick={()=>{onReact(emoji,!message.reactions.some(r=>r.user_id===me.id&&r.emoji===emoji));setMenu(false)}}>{emoji}</button>)}</div><button onClick={()=>{onReply();setMenu(false)}}>Reply</button>{mine&&payload&&message.revision===chatRevision&&<button onClick={()=>{onEdit(payload);setMenu(false)}}>Edit</button>}{mine&&<button className="danger-text" onClick={()=>{onDelete();setMenu(false)}}>Delete</button>}</div>}</div>}
+    </div>{counts.length>0&&<div className="reaction-counts">{counts.map(r=><button className={r.active?"active":""} key={r.emoji} aria-pressed={r.active} title={r.active?"Remove your reaction":"React with "+r.emoji} onClick={()=>onReact(r.emoji,!r.active)}>{r.emoji} {r.count}</button>)}</div>}</div>
+    {!message.deleted_at&&<div className="bubble-actions"><IconButton label="Message actions" onClick={()=>setMenu(!menu)}><Ellipsis size={18}/></IconButton>{menu&&<div className="message-menu"><div className="emoji-list">{reactions.map(emoji=><button key={emoji} onClick={()=>{onReact(emoji,true);setMenu(false)}}>{emoji}</button>)}</div><button onClick={()=>{onReply();setMenu(false)}}>Reply</button>{mine&&payload&&message.revision===chatRevision&&<button onClick={()=>{onEdit(payload);setMenu(false)}}>Edit</button>}{mine&&<button className="danger-text" onClick={()=>{onDelete();setMenu(false)}}>Delete</button>}</div>}</div>}
   </div>
 }
 function SettingsPanel({me,theme,onTheme,onClose,onMe,onLock,onLogout}:{me:Me;theme:string;onTheme:(value:string)=>void;onClose:()=>void;onMe:(me:Me)=>void;onLock:()=>void;onLogout:()=>void}){
@@ -193,8 +191,8 @@ function DateDivider({timestamp}:{timestamp:string}){
 }
 function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRefresh,onArchive,archived}:{chat:ChatDetail;me:Me;privateKey:PrivateKey;typingUsers:number[];onTyping:()=>void;onBack:()=>void;onInfo:(section?:"add"|"leave")=>void;onRefresh:()=>void;onArchive:()=>void;archived:boolean}){
   const qc=useQueryClient();
-  const [draft,setDraft]=useState(""),[file,setFile]=useState<File|null>(null),[reply,setReply]=useState<Message|null>(null),[edit,setEdit]=useState<{message:Message;payload:Payload}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[atBottom,setAtBottom]=useState(true),[emojiOpen,setEmojiOpen]=useState(false);
-  const scrollRef=useRef<HTMLDivElement>(null),inputRef=useRef<HTMLTextAreaElement>(null),fileRef=useRef<HTMLInputElement>(null),lastReceipt=useRef(""),lastTyping=useRef(0),sendId=useRef<string|null>(null);
+  const [draft,setDraft]=useState(""),[reply,setReply]=useState<Message|null>(null),[edit,setEdit]=useState<Message|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[atBottom,setAtBottom]=useState(true),[emojiOpen,setEmojiOpen]=useState(false);
+  const scrollRef=useRef<HTMLDivElement>(null),inputRef=useRef<HTMLTextAreaElement>(null),lastReceipt=useRef(""),lastTyping=useRef(0),sendId=useRef<string|null>(null);
   const history=useInfiniteQuery({queryKey:["messages",chat.id],queryFn:({pageParam})=>api<Page>("/chats/"+chat.id+"/messages"+(pageParam?"?before="+pageParam:"")),initialPageParam:null as number|null,getNextPageParam:last=>last.next_before??undefined});
   const messages=(history.data?.pages||[]).slice().reverse().flatMap(p=>p.messages);
   const newest=messages.at(-1)?.id;
@@ -223,26 +221,19 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
   }
   function changeDraft(value:string){setDraft(value);sendId.current=null;if(Date.now()-lastTyping.current>1200){lastTyping.current=Date.now();onTyping()}}
   async function send(){
-    if(busy||(!draft.trim()&&!file&&!edit?.payload.file))return;
+    if(busy||!draft.trim())return;
     setBusy(true);setError("");
     try{
       const latest=await api<ChatDetail>("/chats/"+chat.id);
       if(latest.revision!==chat.revision){onRefresh();throw new Error("Membership changed. Review the current members and send again.")}
       const recipients=await Promise.all(latest.members.map(u=>trustedKey(me.id,u)));
-      const clientId=edit?.message.client_id||sendId.current||crypto.randomUUID();
+      const clientId=edit?.client_id||sendId.current||crypto.randomUUID();
       sendId.current=clientId;
       const payload:Payload={chatId:chat.id,clientId,senderId:me.id,text:draft.trim()};
-      let attachment:string|undefined;
-      if(edit?.payload.file)payload.file=edit.payload.file;
-      if(file){
-        if(file.size>8*1024*1024)throw new Error("Files must be 8 MB or smaller.");
-        const encrypted=await encryptFile(file,recipients,privateKey);
-        attachment=base64(encrypted);payload.file={name:file.name,size:file.size,sha256:await sha256(encrypted)}
-      }
       const ciphertext=await encryptPayload(payload,recipients,privateKey);
-      if(edit)await api("/chats/"+chat.id+"/messages/"+edit.message.id,"PATCH",{revision:latest.revision,ciphertext});
-      else await api("/chats/"+chat.id+"/messages","POST",{client_id:clientId,revision:latest.revision,ciphertext,attachment,reply_to_id:reply?.id});
-      setDraft("");setFile(null);setReply(null);setEdit(null);sendId.current=null;setAtBottom(true);onRefresh();inputRef.current?.focus();
+      if(edit)await api("/chats/"+chat.id+"/messages/"+edit.id,"PATCH",{revision:latest.revision,ciphertext});
+      else await api("/chats/"+chat.id+"/messages","POST",{client_id:clientId,revision:latest.revision,ciphertext,reply_to_id:reply?.id});
+      setDraft("");setReply(null);setEdit(null);sendId.current=null;setAtBottom(true);onRefresh();inputRef.current?.focus();
     }catch(e){setError(errorText(e));if(e instanceof ApiError&&e.status===409)onRefresh()}finally{setBusy(false)}
   }
   async function messageAction(path:string,method:string,body?:unknown){
@@ -266,7 +257,7 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
         <div className="history-top">{history.hasNextPage&&<button className="text-button" onClick={older} disabled={history.isFetchingNextPage}>{history.isFetchingNextPage?"Loading…":"Load older messages"}</button>}<span className="note encryption-note"><Lock size={14}/> Messages are encrypted on your device. Verify contact fingerprints for identity assurance.</span>{chat.kind==="group"&&<span className="muted small">Your visible history starts when you joined.</span>}</div>
         {history.isLoading&&<p className="muted center">Loading messages…</p>}{history.isError&&<p className="error center">{errorText(history.error)} <button className="text-button" onClick={()=>history.refetch()}>Retry</button></p>}
         {!history.isLoading&&!messages.length&&<p className="muted empty-chat">No messages yet</p>}
-        {messages.map((m,i)=><div key={m.id}>{(i===0||date(messages[i-1].created_at)!==date(m.created_at))&&<DateDivider timestamp={m.created_at}/>}<MessageBubble message={m} me={me} privateKey={privateKey} reply={messages.find(x=>x.id===m.reply_to_id)} chatRevision={chat.revision} onReply={()=>{setReply(m);setEdit(null);inputRef.current?.focus()}} onEdit={p=>{setEdit({message:m,payload:p});setReply(null);setFile(null);setDraft(p.text);inputRef.current?.focus()}} onDelete={()=>{if(window.confirm("Delete this message for everyone?"))messageAction(String(m.id),"DELETE")}} onReact={(emoji,active)=>messageAction(m.id+"/reaction","PUT",{emoji,active})}/></div>)}
+        {messages.map((m,i)=><div key={m.id}>{(i===0||date(messages[i-1].created_at)!==date(m.created_at))&&<DateDivider timestamp={m.created_at}/>}<MessageBubble message={m} me={me} privateKey={privateKey} reply={messages.find(x=>x.id===m.reply_to_id)} chatRevision={chat.revision} onReply={()=>{setReply(m);setEdit(null);inputRef.current?.focus()}} onEdit={p=>{setEdit(m);setReply(null);setDraft(p.text);inputRef.current?.focus()}} onDelete={()=>{if(window.confirm("Delete this message for everyone?"))messageAction(String(m.id),"DELETE")}} onReact={(emoji,active)=>messageAction(m.id+"/reaction","PUT",{emoji,active})}/></div>)}
         {names.length>0&&<div className="typing-indicator"><i/><i/><i/><span>{names.join(", ")} typing</span></div>}
       </div>
     </div>
@@ -274,13 +265,10 @@ function ChatWindow({chat,me,privateKey,typingUsers,onTyping,onBack,onInfo,onRef
     <div className="composer-wrap">{error&&<div className="composer-error" role="alert">{error}<IconButton label="Dismiss error" onClick={()=>setError("")}><X size={15}/></IconButton></div>}
       {reply&&<div className="composer-context"><div><b>Replying to {reply.sender_name}</b><small><Preview message={reply} privateKey={privateKey} uid={me.id}/></small></div><IconButton label="Cancel reply" onClick={()=>setReply(null)}><X size={17}/></IconButton></div>}
       {edit&&<div className="composer-context"><div><b>Editing message</b><small>Membership changes prevent editing older messages.</small></div><IconButton label="Cancel edit" onClick={()=>{setEdit(null);setDraft("")}}><X size={17}/></IconButton></div>}
-      {file&&<div className="composer-context"><File size={18}/><div><b>{file.name}</b><small>{Math.ceil(file.size/1024)} KB</small></div><IconButton label="Remove file" onClick={()=>{setFile(null);sendId.current=null}}><X size={17}/></IconButton></div>}
       <form className="composer" onSubmit={e=>{e.preventDefault();send()}}>
-        <input ref={fileRef} type="file" hidden onChange={e=>{const f=e.target.files?.[0];if(f){if(f.size>8*1024*1024)setError("Files must be 8 MB or smaller.");else{setFile(f);sendId.current=null}}e.target.value=""}}/>
-        <button type="button" className="attach-btn" aria-label="Attach file" disabled={!!edit||busy} onClick={()=>fileRef.current?.click()}><span>[ +</span><span className="file-label"> FILE</span><span> ]</span></button>
         <div className="emoji-container"><IconButton label="Insert emoji" onClick={()=>setEmojiOpen(!emojiOpen)}><Smile size={21}/></IconButton>{emojiOpen&&<div className="emoji-picker">{["😀","😂","❤️","👍","🎉","👋","🤔","🙌","😢","😎","🔥","🙏"].map(e=><button type="button" key={e} onClick={()=>{changeDraft(draft+e);setEmojiOpen(false);inputRef.current?.focus()}}>{e}</button>)}</div>}</div>
         <textarea ref={inputRef} aria-label="Message" value={draft} maxLength={20000} rows={1} placeholder="Type your message..." disabled={busy} onChange={e=>changeDraft(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
-        <button className="send-btn" aria-label={edit?"Save edit":"Send message"} disabled={busy||(!draft.trim()&&!file&&!edit?.payload.file)}>{busy?<span className="spinner"/>:edit?<><Check size={16}/> Save</>:<>Send <ArrowRight aria-hidden="true" size={18}/></>}</button>
+        <button className="send-btn" aria-label={edit?"Save edit":"Send message"} disabled={busy||!draft.trim()}>{busy?<span className="spinner"/>:edit?<><Check size={16}/> Save</>:<>Send <ArrowRight aria-hidden="true" size={18}/></>}</button>
       </form><div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
     </div>
   </section>
@@ -303,7 +291,7 @@ function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;pri
   }
   const realtime=useRealtime(true,onEvent,()=>refresh());
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
-  useEffect(()=>{if(detail.error instanceof ApiError&&detail.error.status===404&&selected!==null)remove(selected);if(chats.error instanceof ApiError&&chats.error.status===401)onLogout()},[detail.error,chats.error,selected]);
+  useEffect(()=>{if(detail.error instanceof ApiError&&detail.error.status===404&&selected!==null)remove(selected)},[detail.error,selected]);
   const allChats=chats.data||[];
   const inbox=inboxChats(allChats,archived,"chats");
   const contacts=inboxChats(allChats,archived,"contacts");
@@ -389,23 +377,129 @@ function Messenger({me,privateKey,theme,onTheme,onMe,onLock,onLogout}:{me:Me;pri
     {(modal==="info"||modal==="add"||modal==="leave")&&detail.data&&<ChatInfo chat={detail.data} me={me} focusSection={modal==="add"||modal==="leave"?modal:undefined} onClose={()=>setModal(null)} onChanged={()=>refresh()} onRemoved={()=>remove(detail.data!.id)}/>}
   </div>
 }
-export default function App(){
-  const qc=useQueryClient();
-  const [privateKey,setPrivateKey]=useState<PrivateKey|null>(null),[theme,setTheme]=useState(localStorage.getItem("chat.classic.theme")==="dark"?"dark":"light");
-  const session=useQuery({queryKey:["me"],queryFn:()=>api<Me>("/me"),retry:false,refetchOnWindowFocus:false});
+const IDLE_LOCK_MS = 15 * 60 * 1000;
+
+export default function App() {
+  const qc = useQueryClient();
+  const [me, setMe] = useState<Me | null>();
+  const [sessionError, setSessionError] = useState("");
+  const [unlocked, setUnlocked] = useState<{accountId: number; key: PrivateKey} | null>(null);
+  const [theme, setTheme] = useState(localStorage.getItem("chat.classic.theme")==="dark"?"dark":"light");
+  const accountId = useRef<number | null>(null);
+  const sessionCheck = useRef(0);
+
+  const lock = useCallback(() => {
+    setUnlocked(null);
+    qc.clear();
+  }, [qc]);
+
+  const save = useCallback((current: Me | null) => {
+    sessionCheck.current++;
+    const nextId = current?.id ?? null;
+    if (accountId.current !== nextId) {
+      accountId.current = nextId;
+      lock();
+    }
+    setMe(current);
+    setSessionError("");
+  }, [lock]);
+
+  const checkSession = useCallback(async () => {
+    const check = ++sessionCheck.current;
+    try {
+      const current = await api<Me>("/me");
+      if (check !== sessionCheck.current) return;
+      save(current);
+      return current;
+    } catch (error) {
+      if (check !== sessionCheck.current) return;
+      if (error instanceof ApiError && error.status === 401) {
+        save(null);
+        return null;
+      }
+      setSessionError(errorText(error));
+    }
+  }, [save]);
+
+  useEffect(() => {
+    void checkSession();
+    function checkVisibleSession() {
+      if (document.visibilityState === "visible") void checkSession();
+    }
+    const unsubscribe = onUnauthorized(() => {
+      if (accountId.current === null) return;
+      save(null);
+      void checkSession();
+    });
+    window.addEventListener("focus", checkVisibleSession);
+    document.addEventListener("visibilitychange", checkVisibleSession);
+    return () => {
+      sessionCheck.current++;
+      unsubscribe();
+      window.removeEventListener("focus", checkVisibleSession);
+      document.removeEventListener("visibilitychange", checkVisibleSession);
+    };
+  }, [checkSession, save]);
+
+  useEffect(() => {
+    if (!unlocked) return;
+    let lastActivity = Date.now();
+    let timer: number;
+    function checkIdle() {
+      const remaining = IDLE_LOCK_MS - (Date.now() - lastActivity);
+      window.clearTimeout(timer);
+      if (remaining <= 0) lock();
+      else timer = window.setTimeout(checkIdle, remaining);
+    }
+    function recordActivity() {
+      if (Date.now() - lastActivity < IDLE_LOCK_MS) lastActivity = Date.now();
+      checkIdle();
+    }
+
+    checkIdle();
+    const events = ["pointerdown", "keydown", "wheel"] as const;
+    for (const event of events) document.addEventListener(event, recordActivity, {capture: true, passive: true});
+    document.addEventListener("visibilitychange", checkIdle);
+    window.addEventListener("focus", checkIdle);
+    return () => {
+      window.clearTimeout(timer);
+      for (const event of events) document.removeEventListener(event, recordActivity, true);
+      document.removeEventListener("visibilitychange", checkIdle);
+      window.removeEventListener("focus", checkIdle);
+    };
+  }, [unlocked, lock]);
+
   useEffect(()=>{document.documentElement.dataset.theme=theme;document.querySelector('meta[name="theme-color"]')?.setAttribute("content",theme==="dark"?"#080808":"#ffffff");localStorage.setItem("chat.classic.theme",theme)},[theme]);
-  function save(me:Me){qc.setQueryData(["me"],me)}
-  async function logout(){
-    try{
+
+  async function logout() {
+    try {
       if("serviceWorker" in navigator){const reg=await navigator.serviceWorker.getRegistration();const sub=await reg?.pushManager.getSubscription();if(sub){try{await api("/push/subscribe","DELETE",sub.toJSON())}catch{/* best effort */}await sub.unsubscribe()}}
-    }catch{/* logout still required */}
-    try{await api("/auth/logout","POST")}catch(e){if(!(e instanceof ApiError&&e.status===401)){window.alert("Could not sign out. Check your connection and try again.");return}}
-    setPrivateKey(null);qc.clear();qc.setQueryData(["me"],null);
+    } catch {/* logout still required */}
+    try {
+      await api("/auth/logout","POST");
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        window.alert("Could not sign out. Check your connection and try again.");
+        return;
+      }
+    }
+    save(null);
   }
-  if(session.isLoading)return <div className="auth-page center"><p>Loading Chat Application…</p></div>;
-  if(session.isError&&!(session.error instanceof ApiError&&session.error.status===401))return <div className="auth-page center"><p className="error">{errorText(session.error)}</p><button className="secondary" onClick={()=>session.refetch()}>Retry</button></div>;
-  const me=session.data;
-  if(!me)return <Auth onSuccess={save} theme={theme} onTheme={setTheme}/>;
-  if(!privateKey)return <KeyGate theme={theme} onTheme={setTheme} me={me} onMe={save} onUnlocked={setPrivateKey} onLogout={logout}/>;
-  return <Messenger key={me.id} me={me} privateKey={privateKey} theme={theme} onTheme={setTheme} onMe={save} onLock={()=>{setPrivateKey(null);qc.removeQueries({queryKey:["messages"]});qc.removeQueries({queryKey:["chats"]});qc.removeQueries({queryKey:["chat"]})}} onLogout={logout}/>;
+
+  if (me === undefined) {
+    return <div className="auth-page center">{sessionError
+      ? <><p className="error">{sessionError}</p><button className="secondary" onClick={()=>checkSession()}>Retry</button></>
+      : <p>Loading Chat Application…</p>}</div>;
+  }
+  if (!me) return <Auth onSuccess={save} theme={theme} onTheme={setTheme}/>;
+
+  function saveAccount(current: Me) {
+    if (accountId.current === current.id) save(current);
+  }
+  if (!unlocked || unlocked.accountId !== me.id) {
+    return <KeyGate key={me.id} theme={theme} onTheme={setTheme} me={me} onMe={saveAccount} onSessionCheck={checkSession}
+      onUnlocked={key=>{if(accountId.current===me.id)setUnlocked({accountId:me.id,key})}} onLogout={logout}/>;
+  }
+  return <Messenger key={me.id} me={me} privateKey={unlocked.key} theme={theme} onTheme={setTheme}
+    onMe={saveAccount} onLock={lock} onLogout={logout}/>;
 }

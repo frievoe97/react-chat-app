@@ -1,7 +1,7 @@
-import base64
-import binascii
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
-from sqlalchemy import select
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session as DB
 from auth import get_current_user
 from database import get_db
@@ -53,16 +53,8 @@ def send(cid: int, data: Send, background: BackgroundTasks, user: Account=Depend
         raise HTTPException(409, "All participants must set up their encryption keys.")
     if data.reply_to_id is not None:
         visible_message(db, chat, member, data.reply_to_id)
-    attachment = None
-    if data.attachment:
-        try:
-            attachment = base64.b64decode(data.attachment, validate=True)
-        except (ValueError, binascii.Error):
-            raise HTTPException(422, "Invalid encrypted attachment.")
-        if len(attachment) > 9 * 1024 * 1024:
-            raise HTTPException(413, "Attachment too large.")
     msg = Message(chat_id=cid, sender_id=user.id, client_id=data.client_id, content=ciphertext(data.ciphertext),
-                  revision=chat.revision, attachment=attachment, has_attachment=attachment is not None, reply_to_id=data.reply_to_id)
+                  revision=chat.revision, reply_to_id=data.reply_to_id)
     db.add(msg)
     db.flush()
     # Sender has received their own message, but not necessarily read prior messages.
@@ -105,25 +97,23 @@ def delete_message(cid: int, mid: int, background: BackgroundTasks, user: Accoun
         changed(background, db, cid)
     return {"ok": True}
 
-@router.get("/{cid}/messages/{mid}/attachment")
-def attachment(cid: int, mid: int, user: Account=Depends(get_current_user), db: DB=Depends(get_db, scope="function")):
-    chat, member = get_chat(db, cid, user.id)
-    msg = visible_message(db, chat, member, mid)
-    if not msg.has_attachment or msg.deleted_at:
-        raise HTTPException(404, "Attachment not found.")
-    return Response(msg.attachment, media_type="application/octet-stream", headers={"Cache-Control":"no-store", "Content-Disposition":"attachment; filename=encrypted.pgp"})
-
 @router.put("/{cid}/messages/{mid}/reaction")
 def react(cid: int, mid: int, data: React, background: BackgroundTasks, user: Account=Depends(get_current_user), db: DB=Depends(get_db, scope="function")):
     chat, member = get_chat(db, cid, user.id, True)
     msg = visible_message(db, chat, member, mid)
     if msg.deleted_at or msg.kind == "system":
         raise HTTPException(409, "Cannot react to this message.")
-    reaction = db.scalar(select(Reaction).where(Reaction.message_id == mid, Reaction.user_id == user.id, Reaction.emoji == data.emoji))
-    if data.active and not reaction:
-        db.add(Reaction(message_id=mid, user_id=user.id, emoji=data.emoji))
-    elif not data.active and reaction:
-        db.delete(reaction)
+    if data.active:
+        insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+        reaction = insert(Reaction).values(message_id=mid, user_id=user.id, emoji=data.emoji)
+        db.execute(reaction.on_conflict_do_update(
+            index_elements=[Reaction.message_id, Reaction.user_id],
+            set_={"emoji": reaction.excluded.emoji},
+        ))
+    else:
+        db.execute(delete(Reaction).where(
+            Reaction.message_id == mid, Reaction.user_id == user.id, Reaction.emoji == data.emoji,
+        ))
     db.commit()
     changed(background, db, cid)
     return {"ok": True}

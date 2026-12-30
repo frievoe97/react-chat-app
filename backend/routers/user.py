@@ -87,6 +87,8 @@ def update_profile(data: Profile, background: BackgroundTasks, user: Account=Dep
 
 @router.put("/me/keys")
 def setup_keys(data: Keys, background: BackgroundTasks, user: Account=Depends(get_current_user), db: DB=Depends(get_db, scope="function")):
+    if data.account_id != user.id:
+        raise HTTPException(409, "The signed-in account changed. Refresh and try again.")
     # Keys are immutable in this release; forced replacement silently breaks trust/history.
     locked = db.scalar(select(Account).where(Account.id == user.id).with_for_update(key_share=True).execution_options(populate_existing=True))
     if locked.public_key:

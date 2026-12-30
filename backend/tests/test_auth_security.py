@@ -145,11 +145,14 @@ def test_non_public_account_fields_never_exposed(accounts):
 def test_key_setup_validation_and_immutability(registration):
     client = TestClient(app)
     assert client.post("/api/auth/register", json=registration).status_code == 201
-    assert client.put("/api/me/keys", json={"public_key":"x"*150, "encrypted_private_key":"x"*150}).status_code == 422
-    assert client.get("/api/me").json()["public_key"] is None
+    account = client.get("/api/me").json()
+    assert account["public_key"] is None
+    assert client.put("/api/me/keys", json={"account_id":account["id"], "public_key":"x"*150, "encrypted_private_key":"x"*150}).status_code == 422
     # The backend validates envelope shape; cryptographic key parsing is tested in the frontend.
-    keys = {"public_key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\n"+"x"*150,
+    keys = {"account_id":account["id"], "public_key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\n"+"x"*150,
             "encrypted_private_key":"-----BEGIN PGP PRIVATE KEY BLOCK-----\n"+"y"*150}
+    assert client.put("/api/me/keys", json={**keys,"account_id":account["id"]+1}).status_code == 409
+    assert client.get("/api/me").json()["public_key"] is None
     assert client.put("/api/me/keys", json=keys).status_code == 200
     assert client.put("/api/me/keys", json={**keys,"public_key":keys["public_key"]+"changed"}).status_code == 409
     assert client.get("/api/me").json()["public_key"] == keys["public_key"]

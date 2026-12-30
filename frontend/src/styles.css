@@ -187,11 +187,6 @@ p { line-height: 1.5; }
 .reaction-counts { display: flex; gap: 4px; margin-top: 4px; }
 .reaction-counts button { padding: 2px 6px; border-radius: 0; background: var(--panel); border: 1px solid var(--line); font-size: 12px; }
 .reaction-counts .active { border-color: var(--accent); }
-.attachment { display: flex; align-items: center; gap: 10px; padding: 8px; text-align: left; width: 100%; background: var(--panel); border-radius: 0; margin: 4px 0; }
-.attachment > span { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 3px; }
-.attachment b { font-weight: 550; font-size: 14px; overflow-wrap: anywhere; }
-.attachment small { font-size: 12px; color: var(--muted); }
-.attachment svg { flex: none; color: var(--accent); }
 .legacy-tag { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .decrypt-error { color: var(--error); display: flex; align-items: center; gap: 5px; font-size: 13px; }
 .typing-indicator { display: flex; align-items: center; gap: 4px; padding: 5px 0; color: var(--muted); font-size: 13px; }
@@ -234,8 +229,6 @@ p { line-height: 1.5; }
 .bubble.own .muted, .bubble.own .legacy-tag, .bubble.own .decrypt-error, .bubble.own .error { color: var(--own-muted); }
 .quote { border-left: 3px solid currentColor; background: transparent; font-size: 12px; }
 .quote span { color: inherit; opacity: .86; }
-.attachment { color: inherit; background: transparent; border: 1px solid currentColor; }
-.attachment small, .attachment svg { color: inherit; }
 .bubble-actions .icon-btn { width: 36px; height: 36px; }
 .message-menu { border: 2px solid var(--line); }
 .reaction-counts .active { background: var(--text); color: var(--panel); }
@@ -243,7 +236,7 @@ p { line-height: 1.5; }
 .composer { align-items: flex-end; }
 .composer .icon-btn { background: none; width: 40px; height: 44px; }
 .composer textarea { border: 2px solid var(--line); min-height: 44px; font: 15px/20px Inter, Arial, sans-serif; }
-.attach-btn, .send-btn { min-height: 44px; padding: 9px 12px; border: 2px solid var(--line); font: 700 13px var(--mono); text-transform: uppercase; flex: none; }
+.send-btn { min-height: 44px; padding: 9px 12px; border: 2px solid var(--line); font: 700 13px var(--mono); text-transform: uppercase; flex: none; }
 .composer-hint { font: 11px var(--mono); margin-top: 8px; }
 .send-btn:disabled { opacity: 1; background: var(--text); color: var(--own-muted); }
 .jump-bottom { right: var(--pad); bottom: 100px; }
@@ -370,8 +363,8 @@ p { line-height: 1.5; }
   .composer { gap: 5px; }
   .composer .icon-btn { width: 36px; }
   .composer textarea { font-size: 16px; padding: 9px 8px; }
-  .attach-btn, .send-btn { padding: 8px 7px; font-size: 12px; }
-  .file-label, .composer-hint { display: none; }
+  .send-btn { padding: 8px 7px; font-size: 12px; }
+  .composer-hint { display: none; }
   .jump-bottom { bottom: 70px; }
   .modal > section { padding: 16px; }
   .member-actions { max-width: 135px; }

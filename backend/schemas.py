@@ -14,6 +14,7 @@ class Login(Input):
     password: str = Field(max_length=128)
 
 class Keys(Input):
+    account_id: int = Field(gt=0)
     public_key: str = Field(min_length=100, max_length=40000)
     encrypted_private_key: str = Field(min_length=100, max_length=60000)
 
@@ -39,7 +40,6 @@ class Send(Input):
     client_id: str = Field(min_length=8, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     revision: int = Field(ge=1)
     ciphertext: str = Field(min_length=100, max_length=400000)
-    attachment: str | None = Field(default=None, max_length=13000000)
     reply_to_id: int | None = None
 
 class Edit(Input):

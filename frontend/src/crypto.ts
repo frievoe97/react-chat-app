@@ -40,21 +40,3 @@ export async function decryptPayload(message:Message,key:PrivateKey,uid:number):
   if(parsed.chatId!==message.chat_id || parsed.clientId!==message.client_id || parsed.senderId!==message.sender_id || typeof parsed.text!=="string")throw new Error("Message identity does not match its encrypted envelope.");
   return parsed;
 }
-export async function encryptFile(file:File,recipients:pgp.Key[],key:PrivateKey){
-  return pgp.encrypt({message:await pgp.createMessage({binary:new Uint8Array(await file.arrayBuffer())}),encryptionKeys:recipients,signingKeys:key,format:"binary"});
-}
-export async function decryptFile(bytes:Uint8Array,message:Message,key:PrivateKey,uid:number){
-  const verification=await trustedKey(uid,{id:message.sender_id!,username:message.sender_name||"sender",public_key:message.sender_public_key});
-  const result=await pgp.decrypt({message:await pgp.readMessage({binaryMessage:bytes}),decryptionKeys:key,verificationKeys:verification,expectSigned:true,format:"binary"});
-  await Promise.all(result.signatures.map(s=>s.verified));
-  return result.data;
-}
-export function base64(bytes:Uint8Array){
-  let text="";
-  for(let i=0;i<bytes.length;i+=0x8000)text+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
-  return btoa(text);
-}
-export async function sha256(bytes:Uint8Array){
-  const digest=await crypto.subtle.digest("SHA-256",new Uint8Array(bytes));
-  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
-}

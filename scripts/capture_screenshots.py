@@ -48,9 +48,7 @@ def create_chat(page, kind, users, name=None, capture=False):
     expect(page.locator(".chat-heading b")).to_have_text(name or users[0][1])
 
 
-def send(page, text, file=None):
-    if file:
-        page.locator('input[type="file"]').set_input_files(file)
+def send(page, text):
     page.get_by_label("Message", exact=True).fill(text)
     page.get_by_role("button", name="Send message", exact=True).click()
     expect(page.locator(".message-row").get_by_text(text, exact=True)).to_be_visible(timeout=20000)
@@ -105,15 +103,12 @@ def main():
         wait_message(mia, "Hey Mia! Did you get a chance to look at the new project?")
         send(mia, "Yes! I really like how the group chats are coming together.")
         wait_message(alex, "Yes! I really like how the group chats are coming together.")
-        send(alex, "Great, let's test the file sharing later today.")
-        wait_message(mia, "Great, let's test the file sharing later today.")
+        send(alex, "Great, let's review the plan later today.")
+        wait_message(mia, "Great, let's review the plan later today.")
         send(mia, "Sounds good. I'll send you my notes.")
         wait_message(alex, "Sounds good. I'll send you my notes.")
-        send(mia, "Here are the notes from our call.", file={
-            "name": "meeting-notes.txt", "mimeType": "text/plain",
-            "buffer": b"Project notes\nReview group membership and encrypted file sharing.\n",
-        })
-        wait_message(alex, "Here are the notes from our call.")
+        send(mia, "Here are the notes from our call. We agreed to review the group settings on Friday.")
+        wait_message(alex, "Here are the notes from our call. We agreed to review the group settings on Friday.")
         create_chat(alex, "direct", [("sam", "Sam")])
         send(alex, "Are you free on Saturday?")
         select_chat(sam, "Alex")
